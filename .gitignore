@@ -1,0 +1,20 @@
+# Android build
+.gradle/
+build/
+app/build/
+local.properties
+.idea/
+*.iml
+*.apk
+
+# Web app: secrets, data and installed packages
+web/.env
+web/data/
+web/node_modules/
+
+# Mock server runtime files
+mock-server/jobs/
+mock-server/inbox/
+
+.DS_Store
+.claude/

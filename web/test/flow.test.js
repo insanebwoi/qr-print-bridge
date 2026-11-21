@@ -1,0 +1,174 @@
+// End-to-end test: a customer uploads, picks options, pays (test mode) and a fake bridge prints it.
+const { test, before, after } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+
+const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qrprint-test-'));
+process.env.DATA_DIR = dataDir;
+process.env.DEV_FAKE_PAYMENTS = '1';
+process.env.RAZORPAY_KEY_ID = '';
+process.env.RAZORPAY_KEY_SECRET = '';
+process.env.ADMIN_PASSWORD = 'secret';
+process.env.DEFAULT_BW_RATE = '2';
+
+const { PDFDocument } = require('pdf-lib');
+const app = require('../src/server');
+const { printers, jobs } = require('../src/db');
+const { parsePages } = require('../src/pdf');
+const { sweep } = require('../src/lifecycle');
+
+let server, base, printer, key;
+
+before(async () => {
+  server = app.listen(0);
+  await new Promise((r) => server.once('listening', r));
+  base = `http://127.0.0.1:${server.address().port}`;
+  ({ printer, key } = printers.create({ name: 'Test Printer', bwRate: 200, colorRate: 1000 }));
+});
+after(() => { server.close(); fs.rmSync(dataDir, { recursive: true, force: true }); });
+
+const bridgeHeaders = () => ({ Authorization: `Bearer ${key}`, 'X-Printer-Id': printer.id, 'Content-Type': 'application/json' });
+const heartbeat = (ready) => fetch(`${base}/api/bridge/heartbeat`, {
+  method: 'POST', headers: bridgeHeaders(), body: JSON.stringify({ printerReachable: true, ready, reasons: ready ? [] : ['media-empty-error'] }),
+});
+
+async function makePdf(pages) {
+  const d = await PDFDocument.create();
+  for (let i = 0; i < pages; i++) d.addPage([595, 842]);
+  return Buffer.from(await d.save());
+}
+// 1×1 white PNG
+const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=', 'base64');
+
+async function upload() {
+  const fd = new FormData();
+  fd.append('files', new Blob([await makePdf(4)], { type: 'application/pdf' }), 'notes.pdf');
+  fd.append('files', new Blob([PNG], { type: 'image/png' }), 'photo.png');
+  const r = await fetch(`${base}/api/printers/${printer.id}/jobs`, { method: 'POST', body: fd });
+  assert.equal(r.status, 200, await r.clone().text());
+  return (await r.json()).job;
+}
+
+async function quoteAndPay(jobId, body) {
+  const q = await fetch(`${base}/api/jobs/${jobId}/quote`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  assert.equal(q.status, 200, await q.clone().text());
+  const o = await fetch(`${base}/api/jobs/${jobId}/order`, { method: 'POST' });
+  assert.equal(o.status, 200, await o.clone().text());
+  assert.equal((await o.json()).fake, true);
+  const p = await fetch(`${base}/api/jobs/${jobId}/fake-pay`, { method: 'POST' });
+  assert.equal(p.status, 200);
+  return (await q.json()).job;
+}
+
+test('page ranges', () => {
+  assert.deepEqual(parsePages('all', 3), [0, 1, 2]);
+  assert.deepEqual(parsePages('3-1, 5', 5), [0, 1, 2, 4]);
+  assert.throws(() => parsePages('6', 5));
+  assert.throws(() => parsePages('a-b', 5));
+});
+
+test('bridge rejects a wrong key', async () => {
+  const r = await fetch(`${base}/api/bridge/next`, { headers: { Authorization: 'Bearer nope', 'X-Printer-Id': printer.id } });
+  assert.equal(r.status, 401);
+});
+
+test('payment is refused while the printer is offline', async () => {
+  const job = await upload();
+  await fetch(`${base}/api/jobs/${job.id}/quote`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{"pages":"all","copies":1}' });
+  const o = await fetch(`${base}/api/jobs/${job.id}/order`, { method: 'POST' });
+  assert.equal(o.status, 409);
+});
+
+test('full flow: upload → options → pay → bridge prints → done', async () => {
+  await heartbeat(true);
+  const job = await upload();
+  assert.equal(job.sourcePages, 5); // 4 PDF pages + 1 photo
+
+  // The bridge is already waiting in a long poll when the customer pays.
+  const nextP = fetch(`${base}/api/bridge/next?wait=10`, { headers: bridgeHeaders() });
+  await new Promise((r) => setTimeout(r, 200));
+  const quoted = await quoteAndPay(job.id, { pages: '1-2, 5', copies: 3, color: false });
+  assert.equal(quoted.printPages, 3);
+  assert.equal(quoted.amount, 3 * 3 * 200); // 3 pages × 3 copies × ₹2
+
+  const next = await nextP;
+  assert.equal(next.status, 200);
+  const handed = await next.json();
+  assert.equal(handed.id, job.id);
+  assert.equal(handed.copies, 3);
+
+  // The print-ready file has only the chosen pages.
+  const file = await fetch(base + handed.fileUrl, { headers: bridgeHeaders() });
+  assert.equal(file.status, 200);
+  const doc = await PDFDocument.load(Buffer.from(await file.arrayBuffer()));
+  assert.equal(doc.getPageCount(), 3);
+
+  // It is never handed out twice.
+  const again = await fetch(`${base}/api/bridge/next`, { headers: bridgeHeaders() });
+  assert.equal(again.status, 204);
+
+  for (const state of ['printing', 'done']) {
+    const s = await fetch(`${base}/api/bridge/jobs/${job.id}/status`, { method: 'POST', headers: bridgeHeaders(), body: JSON.stringify({ state }) });
+    assert.equal(s.status, 204);
+  }
+  const final = await (await fetch(`${base}/api/jobs/${job.id}`)).json();
+  assert.equal(final.job.state, 'done');
+  assert.equal(fs.existsSync(path.join(dataDir, 'jobs', job.id)), false, 'files deleted after printing');
+});
+
+test('printer failure refunds the customer', async () => {
+  await heartbeat(true);
+  const job = await upload();
+  await quoteAndPay(job.id, { pages: 'all', copies: 1, color: true });
+  const handed = await (await fetch(`${base}/api/bridge/next`, { headers: bridgeHeaders() })).json();
+  await fetch(`${base}/api/bridge/jobs/${handed.id}/status`, {
+    method: 'POST', headers: bridgeHeaders(), body: JSON.stringify({ state: 'failed', message: 'Printer not ready: media-jam' }),
+  });
+  const final = await (await fetch(`${base}/api/jobs/${job.id}`)).json();
+  assert.equal(final.job.state, 'refunded');
+  assert.match(final.job.message, /media-jam/);
+});
+
+test('paid jobs wait while the printer is out of paper, then print when it is refilled', async () => {
+  await heartbeat(true);
+  const job = await upload();
+  await quoteAndPay(job.id, { pages: '1', copies: 1 });
+  await heartbeat(false); // paper ran out after payment
+  assert.equal((await fetch(`${base}/api/bridge/next`, { headers: bridgeHeaders() })).status, 204);
+  await heartbeat(true);
+  const r = await fetch(`${base}/api/bridge/next`, { headers: bridgeHeaders() });
+  assert.equal(r.status, 200);
+  assert.equal((await r.json()).id, job.id);
+  await fetch(`${base}/api/bridge/jobs/${job.id}/status`, { method: 'POST', headers: bridgeHeaders(), body: '{"state":"done"}' });
+});
+
+test('paid job never picked up is refunded by the sweeper', async () => {
+  await heartbeat(true);
+  const job = await upload();
+  await quoteAndPay(job.id, { pages: '1', copies: 1 });
+  require('../src/db').db.prepare('UPDATE jobs SET updated_at = ? WHERE id = ?').run(Date.now() - 21 * 60_000, job.id);
+  sweep();
+  await new Promise((r) => setTimeout(r, 50));
+  assert.equal(jobs.get(job.id).state, 'refunded');
+});
+
+test('admin page needs the password, and shows the poster', async () => {
+  assert.equal((await fetch(`${base}/admin`)).status, 401);
+  const auth = { Authorization: 'Basic ' + Buffer.from('admin:secret').toString('base64') };
+  const page = await fetch(`${base}/admin`, { headers: auth });
+  assert.equal(page.status, 200);
+  assert.match(await page.text(), /Test Printer/);
+  const poster = await fetch(`${base}/admin/printers/${printer.id}/poster`, { headers: auth });
+  assert.match(await poster.text(), /<svg/);
+  const qr = await fetch(`${base}/admin/printers/${printer.id}/qr.png`, { headers: auth });
+  assert.equal(qr.headers.get('content-type'), 'image/png');
+});
+
+test('rejects files that are not PDF or images', async () => {
+  const fd = new FormData();
+  fd.append('files', new Blob(['hello'], { type: 'application/pdf' }), 'fake.pdf');
+  const r = await fetch(`${base}/api/printers/${printer.id}/jobs`, { method: 'POST', body: fd });
+  assert.equal(r.status, 400);
+});

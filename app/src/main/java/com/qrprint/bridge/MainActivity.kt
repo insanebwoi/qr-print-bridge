@@ -1,0 +1,241 @@
+package com.qrprint.bridge
+
+import android.Manifest
+import android.app.Activity
+import android.app.AlertDialog
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.pdf.PdfDocument
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.os.PowerManager
+import android.provider.Settings as AndroidSettings
+import android.text.InputType
+import android.view.View
+import android.widget.Button
+import android.widget.CheckBox
+import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import android.widget.Toast
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+/**
+ * One-time setup screen. After Start is pressed nobody needs to open this again:
+ * the service keeps running with the screen off and comes back after a reboot.
+ */
+class MainActivity : Activity() {
+    private lateinit var settings: Settings
+    private lateinit var serverUrl: EditText
+    private lateinit var printerId: EditText
+    private lateinit var bridgeKey: EditText
+    private lateinit var printerHost: EditText
+    private lateinit var printerPort: EditText
+    private lateinit var printerPath: EditText
+    private lateinit var headline: TextView
+    private lateinit var logView: TextView
+    private lateinit var startStop: Button
+    private lateinit var upiOn: CheckBox
+    private lateinit var upiPackages: EditText
+    private lateinit var upiStatus: TextView
+    private val refresh: () -> Unit = { render() }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        settings = Settings(this)
+        setContentView(buildLayout())
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
+        }
+    }
+
+    override fun onResume() { super.onResume(); BridgeStatus.listen(refresh); render() }
+    override fun onPause() { BridgeStatus.unlisten(refresh); save(); super.onPause() }
+
+    private fun buildLayout(): View {
+        val pad = (16 * resources.displayMetrics.density).toInt()
+        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(pad, pad, pad, pad) }
+
+        fun title(t: String) = TextView(this).apply {
+            text = t; textSize = 17f; setTextColor(Color.BLACK); setPadding(0, pad, 0, pad / 3)
+        }.also { col.addView(it) }
+        fun field(hint: String, value: String, type: Int = InputType.TYPE_CLASS_TEXT) = EditText(this).apply {
+            this.hint = hint; setText(value); inputType = type; isSingleLine = true
+        }.also { col.addView(it) }
+        fun button(t: String, onClick: () -> Unit) = Button(this).apply {
+            text = t; setOnClickListener { onClick() }
+        }.also { col.addView(it) }
+
+        headline = TextView(this).apply { textSize = 20f; setTextColor(Color.BLACK) }.also { col.addView(it) }
+
+        title("1. Printer (same Wi-Fi as this phone)")
+        printerHost = field("Printer IP address, e.g. 192.168.1.50", settings.printerHost)
+        printerPort = field("Port", settings.printerPort.toString(), InputType.TYPE_CLASS_NUMBER)
+        printerPath = field("Path", settings.printerPath)
+        button("Find printer on Wi-Fi") { findPrinter() }
+        button("Check printer") { checkPrinter() }
+        button("Print test page") { testPrint() }
+
+        title("2. Server")
+        serverUrl = field("Server URL, e.g. https://yourapp.in", settings.serverUrl, InputType.TYPE_TEXT_VARIATION_URI)
+        printerId = field("Printer ID", settings.printerId)
+        bridgeKey = field("Bridge key", settings.bridgeKey, InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD)
+
+        title("3. Keep it running with the screen off")
+        button("Allow running in background (battery)") { askBatteryExemption() }
+        button("Open app settings (auto-start on Xiaomi/Oppo/Vivo)") {
+            startActivity(Intent(AndroidSettings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+        }
+
+        title("Payment listener (direct UPI, optional)")
+        TextView(this).apply {
+            text = "Turn this on only on the phone that has your shop's UPI app (Google Pay / PhonePe / Paytm) " +
+                "that receives customer payments. It reads only \"money received\" notifications from the apps below."
+            textSize = 13f
+        }.also { col.addView(it) }
+        upiOn = CheckBox(this).apply { text = "Read UPI payment notifications"; isChecked = settings.upiListener }
+            .also { col.addView(it) }
+        upiPackages = EditText(this).apply {
+            hint = "UPI app package names"; setText(settings.upiPackages); textSize = 12f
+        }.also { col.addView(it) }
+        button("Allow notification access") {
+            runCatching { startActivity(Intent(AndroidSettings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }
+            Toast.makeText(this, "Turn on \"Print Bridge payment listener\". On Android 13+, if it is greyed out: App info → ⋮ → Allow restricted settings.", Toast.LENGTH_LONG).show()
+        }
+        upiStatus = TextView(this).also { col.addView(it) }
+        upiOn.setOnCheckedChangeListener { _, _ -> save(); render() }
+
+        title("4. Start")
+        startStop = button("Start bridge") { toggle() }
+
+        title("Log")
+        logView = TextView(this).apply { textSize = 12f; setTextIsSelectable(true) }.also { col.addView(it) }
+
+        return ScrollView(this).apply { addView(col) }
+    }
+
+    private fun render() {
+        headline.text = if (settings.running) "● ${BridgeStatus.headline}" else "○ Bridge stopped"
+        startStop.text = if (settings.running) "Stop bridge" else "Start bridge"
+        logView.text = BridgeStatus.logText()
+        upiStatus.text = when {
+            !upiOn.isChecked -> "Payment listener is off"
+            !UpiListenerService.hasAccess(this) -> "⚠ Notification access not allowed yet"
+            !settings.hasServer -> "⚠ Fill in the server fields"
+            else -> "✓ Listening for UPI payments"
+        }
+    }
+
+    private fun save() {
+        settings.printerHost = printerHost.text.toString()
+        settings.printerPort = printerPort.text.toString().toIntOrNull() ?: 631
+        settings.printerPath = printerPath.text.toString()
+        settings.serverUrl = serverUrl.text.toString()
+        settings.printerId = printerId.text.toString()
+        settings.bridgeKey = bridgeKey.text.toString()
+        settings.upiListener = upiOn.isChecked
+        settings.upiPackages = upiPackages.text.toString()
+    }
+
+    private fun background(label: String, work: () -> String) {
+        save()
+        BridgeStatus.log("$label…")
+        Thread {
+            val msg = try { work() } catch (e: Exception) { "$label failed: ${e.message}" }
+            BridgeStatus.log(msg)
+            runOnUiThread { Toast.makeText(this, msg, Toast.LENGTH_LONG).show() }
+        }.start()
+    }
+
+    private fun findPrinter() {
+        BridgeStatus.log("Searching for printers…")
+        PrinterFinder(this).find { list ->
+            if (list.isEmpty()) {
+                BridgeStatus.log("No printer found. Check it is on and on the same Wi-Fi, or type its IP address.")
+                return@find
+            }
+            val names = list.map { "${it.name}\n${it.host}:${it.port}/${it.path}" }.toTypedArray()
+            AlertDialog.Builder(this).setTitle("Choose printer").setItems(names) { _, i ->
+                val p = list[i]
+                printerHost.setText(p.host); printerPort.setText(p.port.toString()); printerPath.setText(p.path)
+                save()
+                BridgeStatus.log("Selected ${p.name} at ${p.host}")
+            }.show()
+        }
+    }
+
+    private fun checkPrinter() = background("Checking printer") {
+        val info = settings.ippClient().getPrinterInfo()
+        buildString {
+            append("${info.name}: ")
+            append(if (info.ready) "READY" else "NOT READY (${info.blockingReasons.joinToString()})")
+            append("\nFormats: ${info.formats.joinToString()}")
+            append("\nColour modes: ${info.colorModes.joinToString()}")
+            if (info.reasons.isNotEmpty()) append("\nAlerts: ${info.reasons.joinToString()}")
+        }
+    }
+
+    private fun testPrint() = background("Test print") {
+        val dir = File(cacheDir, "test").apply { mkdirs() }
+        val pdf = File(dir, "test-page.pdf")
+        writeTestPage(pdf)
+        try {
+            PrintEngine(settings, dir).print(pdf, "Bridge test page", 1, false) { BridgeStatus.log(it) }
+        } finally {
+            pdf.delete()
+        }
+        "Test page printed — no tap was needed"
+    }
+
+    /** A one-page A4 PDF made on the phone, so the printer can be tested without any server. */
+    private fun writeTestPage(file: File) {
+        val doc = PdfDocument()
+        val page = doc.startPage(PdfDocument.PageInfo.Builder(595, 842, 1).create())
+        val c = page.canvas
+        val p = Paint().apply { isAntiAlias = true; color = Color.BLACK }
+        p.textSize = 30f; c.drawText("QR Print Bridge — test page", 48f, 90f, p)
+        p.textSize = 14f
+        c.drawText("Printed automatically from the bridge phone, with no print screen.", 48f, 125f, p)
+        c.drawText("Time: " + SimpleDateFormat("dd MMM yyyy, HH:mm:ss", Locale.US).format(Date()), 48f, 150f, p)
+        c.drawText("Printer: ${settings.printerHost}:${settings.printerPort}/${settings.printerPath}", 48f, 172f, p)
+        p.style = Paint.Style.STROKE; p.strokeWidth = 2f
+        c.drawRect(24f, 24f, 571f, 818f, p) // border close to the page edge shows the printable area
+        p.style = Paint.Style.FILL
+        for (i in 0..9) { p.color = Color.rgb(i * 25, i * 25, i * 25); c.drawRect(48f + i * 48, 220f, 92f + i * 48, 264f, p) }
+        doc.finishPage(page)
+        file.outputStream().use { doc.writeTo(it) }
+        doc.close()
+    }
+
+    private fun askBatteryExemption() {
+        val pm = getSystemService(POWER_SERVICE) as PowerManager
+        if (pm.isIgnoringBatteryOptimizations(packageName)) {
+            Toast.makeText(this, "Already allowed", Toast.LENGTH_SHORT).show(); return
+        }
+        runCatching {
+            startActivity(Intent(AndroidSettings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName")))
+        }.onFailure { startActivity(Intent(AndroidSettings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) }
+    }
+
+    private fun toggle() {
+        save()
+        if (settings.running) {
+            BridgeService.stop(this)
+        } else {
+            if (!settings.hasPrinter || !settings.hasServer) {
+                Toast.makeText(this, "Fill in the printer and all three server fields first", Toast.LENGTH_LONG).show()
+                return
+            }
+            BridgeService.start(this)
+        }
+        render()
+    }
+}

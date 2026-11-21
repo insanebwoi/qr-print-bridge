@@ -1,0 +1,255 @@
+const crypto = require('crypto');
+const express = require('express');
+const QRCode = require('qrcode');
+const config = require('./config');
+const { printers, jobs, upiEvents } = require('./db');
+const { failAndRefund, log } = require('./lifecycle');
+
+const router = express.Router();
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const rupees = (p) => '₹' + (p / 100).toFixed(p % 100 ? 2 : 0);
+const toPaise = (v) => Math.max(0, Math.round(Number(v) * 100) || 0);
+const qrUrl = (id) => `${config.publicUrl}/p/${encodeURIComponent(id)}`;
+const ago = (ms) => {
+  if (!ms) return 'never';
+  const s = Math.round((Date.now() - ms) / 1000);
+  return s < 60 ? `${s}s ago` : s < 3600 ? `${Math.round(s / 60)} min ago` : `${Math.round(s / 3600)} h ago`;
+};
+
+// HTTP Basic auth with ADMIN_PASSWORD (any user name). Admin is switched off if no password is set.
+router.use('/admin', (req, res, next) => {
+  if (!config.adminPassword) return res.status(503).send('Set ADMIN_PASSWORD in .env to use the admin page.');
+  const [scheme, value] = (req.get('authorization') || '').split(' ');
+  const pass = scheme === 'Basic' && value ? Buffer.from(value, 'base64').toString().split(':').slice(1).join(':') : '';
+  const a = Buffer.from(crypto.createHash('sha256').update(pass).digest('hex'));
+  const b = Buffer.from(crypto.createHash('sha256').update(config.adminPassword).digest('hex'));
+  if (!crypto.timingSafeEqual(a, b)) {
+    res.set('WWW-Authenticate', 'Basic realm="Print admin"');
+    return res.status(401).send('Login required');
+  }
+  // Forms only from this site (stops other websites posting with your saved login).
+  if (req.method === 'POST') {
+    const origin = req.get('origin');
+    if (origin && new URL(origin).host !== req.get('host')) return res.status(403).send('Bad origin');
+  }
+  next();
+});
+router.use('/admin', express.urlencoded({ extended: false }));
+
+function page(title, body) {
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>${esc(title)}</title><style>
+:root{--ink:#0f172a;--muted:#64748b;--line:#e2e8f0;--bg:#f8fafc;--ok:#15803d;--bad:#b91c1c;--accent:#2563eb}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif}
+.wrap{max-width:1100px;margin:0 auto;padding:20px 16px 40px}h1{font-size:22px;margin:0 0 4px}h2{font-size:17px;margin:28px 0 10px}
+.muted{color:var(--muted)}.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;margin-top:16px}
+.card{background:#fff;border:1px solid var(--line);border-radius:12px;padding:14px}.big{font-size:24px;font-weight:800}
+.tbl{width:100%;border-collapse:collapse;background:#fff;border:1px solid var(--line);border-radius:12px;overflow:hidden;display:block;overflow-x:auto}
+.tbl th,.tbl td{text-align:left;padding:9px 10px;border-bottom:1px solid var(--line);vertical-align:top;white-space:nowrap}.tbl th{font-size:13px;color:var(--muted)}
+.ok{color:var(--ok);font-weight:700}.bad{color:var(--bad);font-weight:700}
+form.inline{display:inline}input,select{font:inherit;padding:7px 9px;border:1px solid var(--line);border-radius:8px;max-width:100%}
+button,.btn{font:inherit;font-weight:650;padding:7px 12px;border-radius:8px;border:0;background:var(--accent);color:#fff;cursor:pointer;text-decoration:none;display:inline-block}
+button.gray,.btn.gray{background:#e2e8f0;color:var(--ink)}.grid{display:flex;flex-wrap:wrap;gap:8px;align-items:end}.grid label{display:flex;flex-direction:column;font-size:13px;color:var(--muted);gap:3px}
+code,.key{font-family:ui-monospace,Menlo,monospace;background:#eef2ff;padding:2px 6px;border-radius:6px;word-break:break-all}
+.notice{background:#fef3c7;border-radius:10px;padding:12px 14px;margin:14px 0}
+</style></head><body><div class="wrap">${body}</div></body></html>`;
+}
+
+const STATE_CLASS = { done: 'ok', failed: 'bad', refunded: 'bad', refund_failed: 'bad', refund_owed: 'bad', stuck: 'bad' };
+
+function upiSection() {
+  if (config.paymentMode !== 'upi') return '';
+  const owed = jobs.refundsOwed();
+  const owedRows = owed.map((j) => {
+    const link = j.refund_vpa ? `upi://pay?${new URLSearchParams({ pa: j.refund_vpa, am: (j.amount / 100).toFixed(2), cu: 'INR', tn: `Refund ${j.id}` })}` : '';
+    return `<tr><td><code>${esc(j.id)}</code></td><td>${rupees(j.amount)}</td>
+      <td>${j.refund_vpa ? `<code>${esc(j.refund_vpa)}</code>` : '<span class="muted">customer hasn\'t entered a UPI ID yet</span>'}</td>
+      <td><span class="muted" style="white-space:normal">${esc(j.message)}</span></td>
+      <td>${link ? `<a class="btn gray" href="${esc(link)}">Pay from this phone</a> ` : ''}
+        <form method="post" action="/admin/jobs/${esc(j.id)}/refunded" class="inline" onsubmit="return confirm('Mark ${rupees(j.amount)} as refunded?')"><button>Mark refunded</button></form></td></tr>`;
+  }).join('');
+  const events = upiEvents.recent(30).map((e) => `<tr>
+      <td>${new Date(e.created_at).toLocaleString('en-IN', { dateStyle: 'short', timeStyle: 'medium' })}</td>
+      <td>${esc(e.package.split('.').slice(-2).join('.'))}</td>
+      <td style="white-space:normal;min-width:260px">${esc(e.text)}</td>
+      <td>${e.amount != null ? rupees(e.amount) : ''}</td>
+      <td class="${e.job_id ? 'ok' : ''}" style="white-space:normal">${esc(e.result)}${e.job_id ? `<br><code>${esc(e.job_id)}</code>` : ''}</td></tr>`).join('');
+  return `
+    <h2>Refunds owed (direct UPI)</h2>
+    <p class="muted">These orders were paid but could not print. Send the money back from your UPI app, then press Mark refunded.</p>
+    <table class="tbl"><tr><th>Order</th><th>Amount</th><th>Send to</th><th>Reason</th><th></th></tr>${owedRows || '<tr><td colspan="5" class="muted">None.</td></tr>'}</table>
+    <h2>UPI notifications</h2>
+    <p class="muted">What the listener phone saw, and which order it paid. Payments go to <code>${esc(config.upi.vpa)}</code>.</p>
+    <table class="tbl"><tr><th>Time</th><th>App</th><th>Notification</th><th>Amount</th><th>Result</th></tr>${events || '<tr><td colspan="5" class="muted">Nothing yet.</td></tr>'}</table>`;
+}
+
+router.get('/admin', (req, res) => {
+  const startOfDay = new Date(); startOfDay.setHours(0, 0, 0, 0);
+  const today = jobs.earningsSince(startOfDay.getTime());
+  const month = jobs.earningsSince(new Date(startOfDay.getFullYear(), startOfDay.getMonth(), 1).getTime());
+  const list = printers.all();
+  const recent = jobs.recent(100);
+
+  const warnings = [];
+  if (!config.paymentsConfigured) {
+    warnings.push(config.fakePayments ? 'TEST MODE: payments are simulated (DEV_FAKE_PAYMENTS=1). Customers are not charged.'
+      : config.paymentMode === 'upi' ? 'UPI_ID is not set — customers cannot pay yet.' : 'Razorpay keys are not set — customers cannot pay yet.');
+  }
+  if (config.paymentMode === 'upi' && config.paymentsConfigured) {
+    const lastEvent = upiEvents.recent(1)[0];
+    if (!lastEvent || Date.now() - lastEvent.created_at > 24 * 3600_000) {
+      warnings.push('Direct UPI: no payment notification received in the last 24 hours. Check that a bridge phone has "Payment listener" switched on.');
+    }
+  }
+  if (config.paymentMode === 'razorpay' && config.paymentsConfigured && !config.razorpay.webhookSecret) warnings.push('Razorpay webhook secret not set. Payments still work, but a customer who closes the page mid-payment may need a manual check.');
+
+  const printerRows = list.map((p) => {
+    const st = JSON.parse(p.status_json || '{}');
+    const online = printers.isOnline(p);
+    const status = !p.enabled ? '<span class="muted">Disabled</span>'
+      : !online ? '<span class="bad">Offline</span>'
+      : p.ready ? '<span class="ok">Ready</span>'
+      : `<span class="bad">${esc((st.reasons || []).join(', ') || st.error || 'Not ready')}</span>`;
+    return `<tr>
+      <td><b>${esc(p.name)}</b><br><span class="muted">${esc(p.location)}</span><br><code>${esc(p.id)}</code></td>
+      <td>${status}<br><span class="muted">${ago(p.last_seen)}${st.printer ? ' · ' + esc(st.printer) : ''}</span></td>
+      <td><form method="post" action="/admin/printers/${esc(p.id)}" class="grid">
+        <input type="hidden" name="name" value="${esc(p.name)}"><input type="hidden" name="location" value="${esc(p.location)}">
+        <label>B&amp;W ₹/page<input name="bw" size="4" value="${p.bw_rate / 100}"></label>
+        <label>Colour ₹/page<input name="color" size="4" value="${p.color_rate / 100}"></label>
+        <label>Colour<select name="hasColor"><option value="1"${p.has_color ? ' selected' : ''}>Yes</option><option value="0"${p.has_color ? '' : ' selected'}>No</option></select></label>
+        <label>Active<select name="enabled"><option value="1"${p.enabled ? ' selected' : ''}>Yes</option><option value="0"${p.enabled ? '' : ' selected'}>No</option></select></label>
+        <button>Save</button></form></td>
+      <td><a class="btn gray" href="/admin/printers/${esc(p.id)}/poster" target="_blank">QR poster</a>
+        <form method="post" action="/admin/printers/${esc(p.id)}/reset-key" class="inline" onsubmit="return confirm('The phone will stop working until you type the new key into it. Continue?')"><button class="gray">New key</button></form></td>
+    </tr>`;
+  }).join('');
+
+  const jobRows = recent.map((j) => {
+    const canRefund = j.payment_id && ['done', 'stuck', 'sent', 'printing', 'refund_failed'].includes(j.state);
+    return `<tr>
+      <td>${new Date(j.created_at).toLocaleString('en-IN', { dateStyle: 'short', timeStyle: 'short' })}</td>
+      <td><code>${esc(j.id)}</code></td><td>${esc(j.printer_id)}</td>
+      <td>${j.print_pages} × ${j.copies} ${j.color ? 'Colour' : 'B&amp;W'}</td><td>${rupees(j.amount)}</td>
+      <td class="${STATE_CLASS[j.state] || ''}">${esc(j.state)}${j.message ? `<br><span class="muted" style="white-space:normal">${esc(j.message)}</span>` : ''}</td>
+      <td>${canRefund ? `<form method="post" action="/admin/jobs/${esc(j.id)}/refund" class="inline" onsubmit="return confirm('Refund ${rupees(j.amount)} to the customer?')"><button class="gray">Refund</button></form>` : ''}</td>
+    </tr>`;
+  }).join('');
+
+  res.send(page('Print admin', `
+    <h1>${esc(config.shopName)} — admin</h1><div class="muted">Customer link base: ${esc(config.publicUrl)}/p/&lt;printer id&gt;</div>
+    ${warnings.map((w) => `<div class="notice">${esc(w)}</div>`).join('')}
+    <div class="cards">
+      <div class="card"><div class="muted">Today</div><div class="big">${rupees(today.total)}</div><div class="muted">${today.count} orders · ${today.sheets} pages</div></div>
+      <div class="card"><div class="muted">This month</div><div class="big">${rupees(month.total)}</div><div class="muted">${month.count} orders · ${month.sheets} pages</div></div>
+      <div class="card"><div class="muted">Printers ready</div><div class="big">${list.filter(printers.canPrint).length} / ${list.length}</div></div>
+    </div>
+    <h2>Printers</h2>
+    <table class="tbl"><tr><th>Printer</th><th>Status</th><th>Prices</th><th></th></tr>${printerRows || '<tr><td colspan="4" class="muted">No printers yet — add one below.</td></tr>'}</table>
+    <h2>Add a printer</h2>
+    <form method="post" action="/admin/printers" class="grid card">
+      <label>Name<input name="name" required placeholder="Library printer"></label>
+      <label>Location<input name="location" placeholder="Ground floor, near the gate"></label>
+      <label>B&amp;W ₹/page<input name="bw" size="4" value="${config.defaultBwRate / 100}"></label>
+      <label>Colour ₹/page<input name="color" size="4" value="${config.defaultColorRate / 100}"></label>
+      <label>Colour<select name="hasColor"><option value="1">Yes</option><option value="0">No</option></select></label>
+      <button>Add printer</button>
+    </form>
+    ${upiSection()}
+    <h2>Recent orders</h2>
+    <table class="tbl"><tr><th>Time</th><th>Order</th><th>Printer</th><th>Pages</th><th>Amount</th><th>State</th><th></th></tr>${jobRows || '<tr><td colspan="7" class="muted">No paid orders yet.</td></tr>'}</table>
+  `));
+});
+
+function keyPage(p, key, isNew) {
+  return page('Bridge key', `
+    <h1>${isNew ? 'Printer added' : 'New key created'}</h1>
+    <div class="notice"><b>Copy the key now.</b> It is shown only once. Type these three values into the Print Bridge app on the phone next to this printer.</div>
+    <div class="card">
+      <p>Server URL<br><span class="key">${esc(config.publicUrl)}</span></p>
+      <p>Printer ID<br><span class="key">${esc(p.id)}</span></p>
+      <p>Bridge key<br><span class="key">${esc(key)}</span></p>
+    </div>
+    <p><a class="btn" href="/admin/printers/${esc(p.id)}/poster" target="_blank">Open QR poster</a> <a class="btn gray" href="/admin">Back to admin</a></p>`);
+}
+
+router.post('/admin/printers', (req, res) => {
+  const name = String(req.body.name || '').trim().slice(0, 60);
+  if (!name) return res.redirect('/admin');
+  const { printer, key } = printers.create({
+    name, location: String(req.body.location || '').trim().slice(0, 100),
+    bwRate: toPaise(req.body.bw), colorRate: toPaise(req.body.color), hasColor: req.body.hasColor === '1',
+  });
+  log(`printer added ${printer.id}`);
+  res.send(keyPage(printer, key, true));
+});
+
+router.post('/admin/printers/:id', (req, res) => {
+  const p = printers.get(String(req.params.id));
+  if (!p) return res.status(404).send('Not found');
+  printers.update(p.id, {
+    name: String(req.body.name || p.name).slice(0, 60), location: String(req.body.location ?? p.location).slice(0, 100),
+    bwRate: toPaise(req.body.bw), colorRate: toPaise(req.body.color),
+    hasColor: req.body.hasColor === '1', enabled: req.body.enabled === '1',
+  });
+  res.redirect('/admin');
+});
+
+router.post('/admin/printers/:id/reset-key', (req, res) => {
+  const p = printers.get(String(req.params.id));
+  if (!p) return res.status(404).send('Not found');
+  res.send(keyPage(p, printers.resetKey(p.id), false));
+});
+
+router.get('/admin/printers/:id/qr.png', async (req, res) => {
+  const p = printers.get(String(req.params.id));
+  if (!p) return res.status(404).end();
+  res.type('png').send(await QRCode.toBuffer(qrUrl(p.id), { width: 900, margin: 2, errorCorrectionLevel: 'M' }));
+});
+
+// A printable A4 poster to stick next to the printer.
+router.get('/admin/printers/:id/poster', async (req, res) => {
+  const p = printers.get(String(req.params.id));
+  if (!p) return res.status(404).send('Not found');
+  const svg = await QRCode.toString(qrUrl(p.id), { type: 'svg', margin: 1, errorCorrectionLevel: 'M' });
+  res.send(`<!doctype html><html><head><meta charset="utf-8"><title>QR poster — ${esc(p.name)}</title><style>
+    @page{size:A4;margin:0}*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,"Segoe UI",sans-serif;color:#0f172a}
+    .sheet{width:210mm;height:297mm;padding:18mm 16mm;display:flex;flex-direction:column;align-items:center;text-align:center}
+    .k{font-size:15pt;letter-spacing:.08em;text-transform:uppercase;color:#2563eb;font-weight:800}
+    h1{font-size:40pt;line-height:1.05;margin:6mm 0 3mm}.sub{font-size:16pt;color:#475569;margin:0}
+    .qr{width:120mm;margin:10mm 0 6mm}.qr svg{width:100%;height:auto;display:block}
+    .steps{display:flex;gap:6mm;font-size:14pt;font-weight:700;margin:2mm 0 8mm}.steps span{background:#eff6ff;border-radius:4mm;padding:3mm 5mm}
+    .price{font-size:20pt;font-weight:800}.small{font-size:11pt;color:#64748b;margin-top:auto}
+    .noprint{position:fixed;top:10px;right:10px}@media print{.noprint{display:none}}
+  </style></head><body>
+  <button class="noprint" onclick="print()">Print poster</button>
+  <div class="sheet">
+    <div class="k">Scan · Upload · Pay · Print</div>
+    <h1>Print from your phone</h1>
+    <p class="sub">${esc(p.name)}${p.location ? ' — ' + esc(p.location) : ''}</p>
+    <div class="qr">${svg}</div>
+    <div class="steps"><span>1 Scan</span><span>2 Choose file</span><span>3 Pay</span><span>4 Collect</span></div>
+    <div class="price">B&amp;W ${rupees(p.bw_rate)} / page${p.has_color ? ` &nbsp;·&nbsp; Colour ${rupees(p.color_rate)} / page` : ''}</div>
+    <p class="sub" style="margin-top:4mm">PDF, JPG or PNG · Pay by UPI or card · No app needed</p>
+    <div class="small">${esc(qrUrl(p.id))}<br>Your file is deleted as soon as it prints. If it doesn't print, you get a full refund automatically.</div>
+  </div></body></html>`);
+});
+
+router.post('/admin/jobs/:id/refunded', (req, res) => {
+  const j = jobs.get(String(req.params.id));
+  if (j && j.state === 'refund_owed') {
+    jobs.set(j.id, { state: 'refunded', refund_id: 'manual' });
+    log(`job ${j.id} refund marked as sent by admin`);
+  }
+  res.redirect('/admin');
+});
+
+router.post('/admin/jobs/:id/refund', async (req, res) => {
+  const j = jobs.get(String(req.params.id));
+  if (j && j.payment_id && ['done', 'stuck', 'sent', 'printing', 'refund_failed'].includes(j.state)) {
+    await failAndRefund(j, 'Refunded by admin');
+  }
+  res.redirect('/admin');
+});
+
+module.exports = router;

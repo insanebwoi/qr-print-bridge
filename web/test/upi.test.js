@@ -1,0 +1,148 @@
+// Direct UPI: order → customer pays → listener phone forwards the notification → print.
+const { test, before, after } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+
+const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qrprint-upi-'));
+Object.assign(process.env, {
+  DATA_DIR: dataDir, DEV_FAKE_PAYMENTS: '0', PAYMENT_MODE: 'upi',
+  UPI_ID: 'shop@okaxis', UPI_NAME: 'Test Shop', ADMIN_PASSWORD: 'secret',
+  RAZORPAY_KEY_ID: '', RAZORPAY_KEY_SECRET: '',
+});
+
+const { PDFDocument } = require('pdf-lib');
+const app = require('../src/server');
+const { printers, jobs } = require('../src/db');
+const upi = require('../src/upi');
+
+let server, base, printer, key;
+before(async () => {
+  server = app.listen(0);
+  await new Promise((r) => server.once('listening', r));
+  base = `http://127.0.0.1:${server.address().port}`;
+  ({ printer, key } = printers.create({ name: 'UPI Printer', bwRate: 200, colorRate: 1000 }));
+  await bridge('/api/bridge/heartbeat', { printerReachable: true, ready: true });
+});
+after(() => { server.close(); fs.rmSync(dataDir, { recursive: true, force: true }); });
+
+function bridge(p, body, k = key) {
+  return fetch(base + p, {
+    method: body ? 'POST' : 'GET',
+    headers: { Authorization: `Bearer ${k}`, 'X-Printer-Id': printer.id, 'Content-Type': 'application/json' },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+}
+
+let notifSeq = 0;
+const notify = (title, text, pkg = 'com.google.android.apps.nbu.paisa.user', k = key) =>
+  bridge('/api/bridge/upi-notification', { package: pkg, title, text, key: `n${++notifSeq}`, postTime: Date.now() + notifSeq }, k);
+
+async function newOrder(pages = 3) {
+  const d = await PDFDocument.create();
+  for (let i = 0; i < pages; i++) d.addPage([595, 842]);
+  const fd = new FormData();
+  fd.append('files', new Blob([Buffer.from(await d.save())], { type: 'application/pdf' }), 'a.pdf');
+  const job = (await (await fetch(`${base}/api/printers/${printer.id}/jobs`, { method: 'POST', body: fd })).json()).job;
+  await fetch(`${base}/api/jobs/${job.id}/quote`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{"pages":"all","copies":1}' });
+  const r = await fetch(`${base}/api/jobs/${job.id}/order`, { method: 'POST' });
+  assert.equal(r.status, 200, await r.clone().text());
+  return { id: job.id, upi: (await r.json()).upi };
+}
+const state = async (id) => (await (await fetch(`${base}/api/jobs/${id}`)).json()).job;
+
+test('reads amounts and direction from UPI notification text', () => {
+  const cases = [
+    ['₹6.01 received from Rahul Kumar', true, 601],
+    ['Rahul Kumar paid you ₹1,250.50', true, 125050],
+    ['Rs. 60 credited to your account XX1234 by UPI', true, 6000],
+    ['You paid ₹50 to Swiggy', false, 5000],
+    ['₹120 sent to Anita', false, 12000],
+    ['Payment request of ₹60.01 from Raj', false, 6001],
+    ['Get ₹25 cashback on your next payment', false, 2500],
+  ];
+  for (const [text, incoming, amount] of cases) {
+    const p = upi.parse(text);
+    assert.equal(p.incoming, incoming, text);
+    assert.equal(p.amount, amount, text);
+  }
+  assert.equal(upi.parse('Money received ₹6.00 · note QP7K2M9X print order').ref, 'QP7K2M9X');
+});
+
+test('order gives a UPI link, and waiting orders never share an amount', async () => {
+  const a = await newOrder(3); // 3 × ₹2 = ₹6.00
+  const b = await newOrder(3);
+  assert.equal(a.upi.amountText, '6.00');
+  assert.equal(b.upi.amountText, '6.01');
+  assert.match(a.upi.link, /^upi:\/\/pay\?pa=shop%40okaxis&pn=Test%20Shop&am=6\.00&cu=INR&tn=QP[A-Z0-9]{6}/);
+  assert.match(a.upi.qrSvg, /<svg/);
+  // Asking again (e.g. page refresh) keeps the same amount and reference.
+  const again = await (await fetch(`${base}/api/jobs/${a.id}/order`, { method: 'POST' })).json();
+  assert.equal(again.upi.ref, a.upi.ref);
+  assert.equal(again.upi.amount, a.upi.amount);
+});
+
+test('customers cannot mark an order paid themselves', async () => {
+  const o = await newOrder(2);
+  assert.equal((await fetch(`${base}/api/jobs/${o.id}/fake-pay`, { method: 'POST' })).status, 404);
+  const forged = await notify(`₹${o.upi.amountText} received`, 'from me', undefined, 'not-the-key');
+  assert.equal(forged.status, 401);
+  assert.equal((await state(o.id)).state, 'awaiting_payment');
+});
+
+test('wrong amount or outgoing payments do not pay the order', async () => {
+  const o = await newOrder(4); // ₹8.00
+  await notify('₹7.99 received from Raj', '');
+  await notify(`You paid ₹${o.upi.amountText} to Raj`, '');
+  await notify(`₹1.00 received from Raj`, `note ${o.upi.ref}`); // right reference, wrong amount
+  assert.equal((await state(o.id)).state, 'awaiting_payment');
+});
+
+test('payment notification → paid → bridge prints it, and a repeat is ignored', async () => {
+  const o = await newOrder(5); // ₹10.00
+  const body = { package: 'com.phonepe.app', title: `₹${o.upi.amountText} received`, text: 'from Priya S', key: 'same', postTime: 12345 };
+  const r1 = await (await bridge('/api/bridge/upi-notification', body)).json();
+  assert.equal(r1.jobId, o.id);
+  assert.equal((await state(o.id)).state, 'paid');
+  const r2 = await (await bridge('/api/bridge/upi-notification', body)).json();
+  assert.equal(r2.result, 'duplicate');
+
+  // Drain jobs until this one is handed out.
+  const handed = await (await bridge('/api/bridge/next')).json();
+  assert.equal(handed.id, o.id);
+  await bridge(`/api/bridge/jobs/${o.id}/status`, { state: 'done' });
+  assert.equal((await state(o.id)).state, 'done');
+});
+
+test('reference in the notification picks the right order', async () => {
+  const o = await newOrder(6);
+  const r = await (await notify('Money received', `₹${o.upi.amountText} from Amit · ${o.upi.ref} print order`, 'com.google.android.apps.nbu.paisa.merchant')).json();
+  assert.equal(r.jobId, o.id);
+  assert.equal(r.result, 'matched by reference and amount');
+  const h = await (await bridge('/api/bridge/next')).json();
+  await bridge(`/api/bridge/jobs/${h.id}/status`, { state: 'done' });
+});
+
+test('failed print → refund owed → customer gives UPI ID → admin marks refunded', async () => {
+  const o = await newOrder(7);
+  await notify(`₹${o.upi.amountText} received`, 'from Neha');
+  const h = await (await bridge('/api/bridge/next')).json();
+  assert.equal(h.id, o.id);
+  await bridge(`/api/bridge/jobs/${o.id}/status`, { state: 'failed', message: 'media-jam' });
+  assert.equal((await state(o.id)).state, 'refund_owed');
+
+  const bad = await fetch(`${base}/api/jobs/${o.id}/refund-to`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{"vpa":"nope"}' });
+  assert.equal(bad.status, 400);
+  const ok = await fetch(`${base}/api/jobs/${o.id}/refund-to`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{"vpa":"neha@okicici"}' });
+  assert.equal(ok.status, 200);
+  assert.equal((await ok.json()).job.refundRequested, true);
+
+  const auth = { Authorization: 'Basic ' + Buffer.from('a:secret').toString('base64') };
+  const adminPage = await (await fetch(`${base}/admin`, { headers: auth })).text();
+  assert.match(adminPage, /neha@okicici/);
+  assert.match(adminPage, /Refunds owed/);
+  const m = await fetch(`${base}/admin/jobs/${o.id}/refunded`, { method: 'POST', headers: auth, redirect: 'manual' });
+  assert.equal(m.status, 302);
+  assert.equal(jobs.get(o.id).state, 'refunded');
+});
