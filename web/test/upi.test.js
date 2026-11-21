@@ -86,7 +86,7 @@ test('order gives a UPI link, and waiting orders never share an amount', async (
 
 test('customers cannot mark an order paid themselves', async () => {
   const o = await newOrder(2);
-  assert.equal((await fetch(`${base}/api/jobs/${o.id}/fake-pay`, { method: 'POST' })).status, 404);
+  assert.equal((await fetch(`${base}/api/jobs/${o.id}/fake-pay`, { method: "POST" })).status, 403);
   const forged = await notify(`₹${o.upi.amountText} received`, 'from me', undefined, 'not-the-key');
   assert.equal(forged.status, 401);
   assert.equal((await state(o.id)).state, 'awaiting_payment');
@@ -146,4 +146,46 @@ test('failed print → refund owed → customer gives UPI ID → admin marks ref
   const m = await fetch(`${base}/admin/jobs/${o.id}/refunded`, { method: 'POST', headers: auth, redirect: 'manual' });
   assert.equal(m.status, 302);
   assert.equal((await jobs.get(o.id)).state, 'refunded');
+});
+
+test('admin test mode: free printing while on, real payment again when off, not counted in earnings', async () => {
+  const auth = { Authorization: 'Basic ' + Buffer.from('a:secret').toString('base64'), 'Content-Type': 'application/x-www-form-urlencoded' };
+  const setMode = (minutes) => fetch(`${base}/admin/test-mode`, { method: 'POST', headers: auth, body: `minutes=${minutes}`, redirect: 'manual' });
+
+  assert.equal((await (await fetch(`${base}/api/config`)).json()).testMode, false);
+  assert.equal((await setMode(15)).status, 302);
+  const cfg = await (await fetch(`${base}/api/config`)).json();
+  assert.equal(cfg.testMode, true);
+  assert.ok(cfg.testModeUntil > Date.now() + 14 * 60_000);
+
+  // Order now needs no payment.
+  const d = await PDFDocument.create(); d.addPage([595, 842]);
+  const fd = new FormData();
+  fd.append('files', new Blob([Buffer.from(await d.save())], { type: 'application/pdf' }), 't.pdf');
+  const job = (await (await fetch(`${base}/api/printers/${printer.id}/jobs`, { method: 'POST', body: fd })).json()).job;
+  await fetch(`${base}/api/jobs/${job.id}/quote`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{"pages":"all","copies":1}' });
+  const order = await (await fetch(`${base}/api/jobs/${job.id}/order`, { method: 'POST' })).json();
+  assert.equal(order.test, true);
+  assert.equal(order.upi, undefined);
+  assert.equal((await fetch(`${base}/api/jobs/${job.id}/fake-pay`, { method: 'POST' })).status, 200);
+  const handed = await (await bridge('/api/bridge/next')).json();
+  assert.equal(handed.id, job.id);
+  await bridge(`/api/bridge/jobs/${job.id}/status`, { state: 'done' });
+
+  const adminHtml = await (await fetch(`${base}/admin`, { headers: auth })).text();
+  assert.match(adminHtml, /TEST MODE IS ON/);
+  assert.match(adminHtml, /class="tag">TEST/);
+  const start = new Date(); start.setHours(0, 0, 0, 0);
+  const earnings = await jobs.earningsSince(start.getTime());
+  const done = (await jobs.recent(100)).filter((j) => j.state === 'done' && j.pay_method !== 'test').length;
+  assert.equal(earnings.count, done, 'test order not counted');
+
+  // Off again: back to UPI, and free pay is refused.
+  await setMode(0);
+  assert.equal((await (await fetch(`${base}/api/config`)).json()).testMode, false);
+  const job2 = (await (await fetch(`${base}/api/printers/${printer.id}/jobs`, { method: 'POST', body: fd })).json()).job;
+  await fetch(`${base}/api/jobs/${job2.id}/quote`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{"pages":"all","copies":1}' });
+  const order2 = await (await fetch(`${base}/api/jobs/${job2.id}/order`, { method: 'POST' })).json();
+  assert.ok(order2.upi);
+  assert.equal((await fetch(`${base}/api/jobs/${job2.id}/fake-pay`, { method: 'POST' })).status, 403);
 });

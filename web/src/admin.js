@@ -3,7 +3,7 @@ const express = require('express');
 const QRCode = require('qrcode');
 const config = require('./config');
 const { printers, jobs, upiEvents } = require('./db');
-const { failAndRefund, log } = require('./lifecycle');
+const { failAndRefund, log, testModeUntil, setTestMode } = require('./lifecycle');
 
 const router = express.Router();
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -51,7 +51,8 @@ form.inline{display:inline}input,select{font:inherit;padding:7px 9px;border:1px 
 button,.btn{font:inherit;font-weight:650;padding:7px 12px;border-radius:8px;border:0;background:var(--accent);color:#fff;cursor:pointer;text-decoration:none;display:inline-block}
 button.gray,.btn.gray{background:#e2e8f0;color:var(--ink)}.grid{display:flex;flex-wrap:wrap;gap:8px;align-items:end}.grid label{display:flex;flex-direction:column;font-size:13px;color:var(--muted);gap:3px}
 code,.key{font-family:ui-monospace,Menlo,monospace;background:#eef2ff;padding:2px 6px;border-radius:6px;word-break:break-all}
-.notice{background:#fef3c7;border-radius:10px;padding:12px 14px;margin:14px 0}
+.notice{background:#fef3c7;border-radius:10px;padding:12px 14px;margin:14px 0}.notice.test{background:#fee2e2;color:#991b1b}
+.tag{background:#fee2e2;color:#991b1b;font-size:11px;font-weight:800;padding:2px 6px;border-radius:6px}
 </style></head><body><div class="wrap">${body}</div></body></html>`;
 }
 
@@ -90,11 +91,11 @@ router.get('/admin', async (req, res) => {
   const list = await printers.all();
   const recent = await jobs.recent(100);
   const upiHtml = await upiSection();
+  const testUntil = await testModeUntil();
 
   const warnings = [];
-  if (!config.paymentsConfigured) {
-    warnings.push(config.fakePayments ? 'TEST MODE: payments are simulated (DEV_FAKE_PAYMENTS=1). Customers are not charged.'
-      : config.paymentMode === 'upi' ? 'UPI_ID is not set — customers cannot pay yet.' : 'Razorpay keys are not set — customers cannot pay yet.');
+  if (!config.paymentsConfigured && !testUntil) {
+    warnings.push(config.paymentMode === 'upi' ? 'UPI_ID is not set — customers cannot pay yet.' : 'Razorpay keys are not set — customers cannot pay yet.');
   }
   if (config.paymentMode === 'upi' && config.paymentsConfigured) {
     const lastEvent = (await upiEvents.recent(1))[0];
@@ -134,18 +135,28 @@ router.get('/admin', async (req, res) => {
       <td>${new Date(j.created_at).toLocaleString('en-IN', { dateStyle: 'short', timeStyle: 'short' })}</td>
       <td><code>${esc(j.id)}</code></td><td>${esc(j.printer_id)}</td>
       <td>${{ small: 'Small · ', idcard: 'ID card · ', photo: 'Photos · ' }[j.mode] || ''}${j.print_pages} sheet × ${j.copies} ${j.color ? 'Colour' : 'B&amp;W'}</td><td>${rupees(j.amount)}</td>
-      <td class="${STATE_CLASS[j.state] || ''}">${esc(j.state)}${j.message ? `<br><span class="muted" style="white-space:normal">${esc(j.message)}</span>` : ''}</td>
+      <td class="${STATE_CLASS[j.state] || ''}">${['test', 'fake'].includes(j.pay_method) ? '<span class="tag">TEST</span> ' : ''}${esc(j.state)}${j.message ? `<br><span class="muted" style="white-space:normal">${esc(j.message)}</span>` : ''}</td>
       <td>${canRefund ? `<form method="post" action="/admin/jobs/${esc(j.id)}/refund" class="inline" onsubmit="return confirm('Refund ${rupees(j.amount)} to the customer?')"><button class="gray">Refund</button></form>` : ''}</td>
     </tr>`;
   }).join('');
 
   res.send(page('Print admin', `
     <h1>${esc(config.shopName)} — admin</h1><div class="muted">Customer link base: ${esc(config.publicUrl)}/p/&lt;printer id&gt;</div>
+    ${testUntil ? `<div class="notice test"><b>TEST MODE IS ON</b> — anyone who scans the QR can print without paying${Number.isFinite(testUntil) ? `, until ${new Date(testUntil).toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit' })}` : ' (DEV_FAKE_PAYMENTS=1)'}.</div>` : ''}
     ${warnings.map((w) => `<div class="notice">${esc(w)}</div>`).join('')}
     <div class="cards">
       <div class="card"><div class="muted">Today</div><div class="big">${rupees(today.total)}</div><div class="muted">${today.count} orders · ${today.sheets} pages</div></div>
       <div class="card"><div class="muted">This month</div><div class="big">${rupees(month.total)}</div><div class="muted">${month.count} orders · ${month.sheets} pages</div></div>
       <div class="card"><div class="muted">Printers ready</div><div class="big">${list.filter(printers.canPrint).length} / ${list.length}</div></div>
+    </div>
+    <h2>Test mode</h2>
+    <div class="card">
+      <p style="margin:0 0 10px">Print without paying, to test the printer, layouts and phone. Test orders are marked <b>TEST</b> and not counted in earnings.
+      It switches itself off after the time you choose.</p>
+      <form method="post" action="/admin/test-mode" class="inline"><input type="hidden" name="minutes" value="15"><button>${testUntil ? 'Set to' : 'Turn on for'} 15 min</button></form>
+      <form method="post" action="/admin/test-mode" class="inline"><input type="hidden" name="minutes" value="60"><button>1 hour</button></form>
+      <form method="post" action="/admin/test-mode" class="inline"><input type="hidden" name="minutes" value="240"><button>4 hours</button></form>
+      ${testUntil && Number.isFinite(testUntil) ? '<form method="post" action="/admin/test-mode" class="inline"><input type="hidden" name="minutes" value="0"><button class="gray">Turn off now</button></form>' : ''}
     </div>
     <h2>Printers</h2>
     <table class="tbl"><tr><th>Printer</th><th>Status</th><th>Prices</th><th></th></tr>${printerRows || '<tr><td colspan="4" class="muted">No printers yet — add one below.</td></tr>'}</table>
@@ -244,6 +255,13 @@ router.get('/admin/printers/:id/poster', async (req, res) => {
     <p class="sub" style="margin-top:4mm">PDF, JPG or PNG · Pay by UPI or card · No app needed</p>
     <div class="small">${esc(qrUrl(p.id))}<br>Your file is deleted as soon as it prints. If it doesn't print, you get a full refund automatically.</div>
   </div></body></html>`);
+});
+
+router.post('/admin/test-mode', async (req, res) => {
+  const minutes = Math.max(0, Math.min(24 * 60, Number(req.body.minutes) || 0));
+  await setTestMode(minutes);
+  log(minutes ? `test mode on for ${minutes} min` : 'test mode off');
+  res.redirect('/admin');
 });
 
 router.post('/admin/jobs/:id/refunded', async (req, res) => {

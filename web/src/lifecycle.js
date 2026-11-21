@@ -6,6 +6,18 @@ const payments = require('./payments');
 const log = (...a) => console.log(new Date().toISOString(), ...a);
 const deleteFiles = (jobId) => storage.removeJob(jobId).catch((e) => log('delete files failed', jobId, e.message));
 
+/**
+ * Test mode: switched on from admin for a limited time. While on, customers can print
+ * without paying (orders are marked as test and left out of earnings).
+ * DEV_FAKE_PAYMENTS=1 with no payment set up also counts as test mode, for local testing.
+ */
+async function testModeUntil() {
+  if (config.fakePayments && !config.paymentsConfigured) return Infinity;
+  const v = Number(await meta.get('test_mode_until')) || 0;
+  return v > Date.now() ? v : 0;
+}
+const setTestMode = (minutes) => meta.set('test_mode_until', minutes > 0 ? Date.now() + minutes * 60_000 : 0);
+
 /** Called from payment verification, the webhook, UPI matching or fake payments. Safe to call twice. */
 async function markPaid(job, paymentId) {
   const moved = await jobs.transition(job.id, ['awaiting_payment', 'expired'], 'paid', { payment_id: paymentId, paid_at: Date.now() });
@@ -33,7 +45,7 @@ async function failAndRefund(job, reason) {
     await jobs.set(job.id, { state: 'refund_owed' });
     return;
   }
-  if (job.payment_id.startsWith('fake_')) {
+  if (job.payment_id.startsWith('fake_') || job.payment_id.startsWith('test_')) {
     await jobs.set(job.id, { state: 'refunded', refund_id: 'fake_refund' });
     return;
   }
@@ -79,4 +91,4 @@ async function maybeSweep() {
   }
 }
 
-module.exports = { markPaid, failAndRefund, deleteFiles, sweep, maybeSweep, log };
+module.exports = { markPaid, failAndRefund, deleteFiles, sweep, maybeSweep, log, testModeUntil, setTestMode };

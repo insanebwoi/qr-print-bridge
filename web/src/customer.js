@@ -6,7 +6,7 @@ const storage = require('./storage');
 const pdf = require('./pdf');
 const payments = require('./payments');
 const upi = require('./upi');
-const { markPaid, maybeSweep, log } = require('./lifecycle');
+const { markPaid, maybeSweep, log, testModeUntil } = require('./lifecycle');
 
 const router = express.Router();
 const upload = multer({
@@ -59,8 +59,12 @@ async function findJob(req, res) {
   return j;
 }
 
-router.get('/api/config', (req, res) => {
-  res.json({ shopName: config.shopName, fakePayments: config.fakePayments, paymentsConfigured: config.paymentsConfigured, paymentMode: config.paymentMode, maxUploadMb: config.maxUploadMb });
+router.get('/api/config', async (req, res) => {
+  const until = await testModeUntil();
+  res.json({
+    shopName: config.shopName, paymentsConfigured: config.paymentsConfigured, paymentMode: config.paymentMode,
+    maxUploadMb: config.maxUploadMb, testMode: until > 0, testModeUntil: Number.isFinite(until) ? until : null,
+  });
 });
 
 router.get('/api/printers/:id', async (req, res) => {
@@ -146,9 +150,10 @@ router.post('/api/jobs/:id/order', async (req, res) => {
   }
   if (j.amount < 100) return res.status(400).json({ error: 'The minimum online payment is ₹1.' });
 
-  if (config.fakePayments && !config.paymentsConfigured) {
-    await jobs.set(j.id, { state: 'awaiting_payment', pay_method: 'fake', order_id: `fake_order_${j.id}` });
-    return res.json({ fake: true, amount: j.amount });
+  // Test mode: no real payment, the customer just confirms.
+  if (await testModeUntil()) {
+    await jobs.set(j.id, { state: 'awaiting_payment', pay_method: 'test', order_id: `test_order_${j.id}` });
+    return res.json({ test: true, fake: true, amount: j.amount });
   }
   if (!config.paymentsConfigured) return res.status(503).json({ error: 'Online payment is not set up yet.' });
 
@@ -195,10 +200,10 @@ router.post('/api/jobs/:id/verify', express.json(), async (req, res) => {
 
 // 4b. Test-only payment, when DEV_FAKE_PAYMENTS=1 and no Razorpay keys are set.
 router.post('/api/jobs/:id/fake-pay', async (req, res) => {
-  if (!(config.fakePayments && !config.paymentsConfigured)) return res.status(404).end();
+  if (!(await testModeUntil())) return res.status(403).json({ error: 'Test mode is off. Please pay to print.' });
   const j = await findJob(req, res); if (!j) return;
-  if (j.state !== 'awaiting_payment') return res.status(409).json({ error: 'Not awaiting payment.' });
-  await markPaid(j, `fake_${Date.now()}`);
+  if (j.state !== 'awaiting_payment' || j.pay_method !== 'test') return res.status(409).json({ error: 'Not a test order. Go back and press Pay again.' });
+  await markPaid(j, `test_${Date.now()}`);
   res.json({ job: jobView(await jobs.get(j.id)) });
 });
 

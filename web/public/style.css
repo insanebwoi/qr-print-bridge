@@ -34,6 +34,7 @@ body {
 .pill.ok { background: var(--ok-bg); color: var(--ok); }
 .pill.bad { background: var(--bad-bg); color: var(--bad); }
 
+.testbar { background: #fee2e2; color: #991b1b; border: 1.5px dashed #f87171; border-radius: 12px; padding: 10px 14px; margin-bottom: 12px; font-size: 14px; }
 .alert { background: var(--warn-bg); color: var(--warn); border-radius: 12px; padding: 12px 14px; margin-bottom: 12px; font-size: 15px; font-weight: 600; }
 .alert.bad { background: var(--bad-bg); color: var(--bad); }
 

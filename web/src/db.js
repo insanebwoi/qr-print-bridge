@@ -208,7 +208,7 @@ const jobs = {
   refundsOwed: () => all(`SELECT * FROM jobs WHERE state = 'refund_owed' ORDER BY updated_at DESC`),
 
   earningsSince: (ms) => one(`SELECT COUNT(*) AS count, COALESCE(SUM(amount), 0) AS total, COALESCE(SUM(print_pages * copies), 0) AS sheets
-                              FROM jobs WHERE state = 'done' AND paid_at >= ?`, [ms]),
+                              FROM jobs WHERE state = 'done' AND paid_at >= ? AND pay_method NOT IN ('test', 'fake')`, [ms]),
 };
 
 const upiEvents = {

@@ -201,7 +201,7 @@
         $('totalValue').textContent = rupees(job.amount);
         $('totalDetail').textContent = `${job.sheets} sheet${job.sheets > 1 ? 's' : ''} × ${job.copies} × ${rupees(rate)}`;
         $('payBtn').disabled = false;
-        $('payBtn').textContent = `Pay ${rupees(job.amount)}`;
+        $('payBtn').textContent = cfg.testMode ? `Print free (test) · ${rupees(job.amount)}` : `Pay ${rupees(job.amount)}`;
         loadPreview(seq);
       } catch (e) {
         if (seq !== quoteSeq) return;
@@ -288,7 +288,7 @@
       const order = await api(`/api/jobs/${job.id}/order`, { method: 'POST' });
 
       if (order.fake) {
-        if (!confirm(`TEST MODE — no real money.\nSimulate a payment of ${rupees(order.amount)}?`)) throw new Error('Payment cancelled.');
+        if (!confirm(`TEST MODE — no payment needed.\nPrint this order (${rupees(order.amount)}) for free?`)) throw new Error('Cancelled.');
         job = (await api(`/api/jobs/${job.id}/fake-pay`, { method: 'POST' })).job;
         return startStatus();
       }
@@ -408,7 +408,8 @@
   // ── Start ──
   (async () => {
     cfg = await api('/api/config').catch(() => ({}));
-    if (cfg.paymentMode === 'razorpay') $('foot').textContent += ' Card and UPI details are handled by Razorpay.';
+    if (cfg.paymentMode === 'razorpay' && !cfg.testMode) $('foot').textContent += ' Card and UPI details are handled by Razorpay.';
+    $('testBar').hidden = !cfg.testMode;
     if (cfg.shopName) { $('shopName').textContent = cfg.shopName; document.title = `${cfg.shopName} — Print`; }
     if (!(await loadPrinter())) return;
     setInterval(loadPrinter, 15000);
