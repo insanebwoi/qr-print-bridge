@@ -17,7 +17,8 @@ app.use((req, res, next) => {
     'X-Frame-Options': 'SAMEORIGIN',
     'Content-Security-Policy': [
       "default-src 'self'",
-      "script-src 'self' 'unsafe-inline' https://checkout.razorpay.com",
+      "script-src 'self' 'unsafe-inline' https://checkout.razorpay.com https://cdnjs.cloudflare.com",
+      "worker-src 'self' blob: https://cdnjs.cloudflare.com",
       "style-src 'self' 'unsafe-inline'",
       "img-src 'self' data: https://*.razorpay.com",
       "connect-src 'self' https://*.razorpay.com",

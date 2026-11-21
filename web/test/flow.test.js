@@ -177,3 +177,34 @@ test('rejects files that are not PDF or images', async () => {
   const r = await fetch(`${base}/api/printers/${printer.id}/jobs`, { method: 'POST', body: fd });
   assert.equal(r.status, 400);
 });
+
+test('print types: small print, ID card and passport photos are laid out and priced per sheet', async () => {
+  await heartbeat(true);
+  const { printer: p2 } = await printers.create({ name: 'Types', bwRate: 200, colorRate: 1000, idRate: 2000, photoRate: 3000 });
+  await printers.heartbeat(p2.id, { printerReachable: true, ready: true });
+  const fd = new FormData();
+  fd.append('files', new Blob([await makePdf(5)], { type: 'application/pdf' }), 'notes.pdf');
+  const job = (await (await fetch(`${base}/api/printers/${p2.id}/jobs`, { method: 'POST', body: fd })).json()).job;
+  const quote = async (body) => {
+    const r = await fetch(`${base}/api/jobs/${job.id}/quote`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    assert.equal(r.status, 200, await r.clone().text());
+    return (await r.json()).job;
+  };
+  let j = await quote({ mode: 'small', pages: 'all', perSheet: 4, copies: 2 });
+  assert.equal(j.sheets, 2);                 // 5 pages, 4 per sheet
+  assert.equal(j.amount, 2 * 2 * 200);       // 2 sheets × 2 copies × ₹2
+  j = await quote({ mode: 'idcard', pages: '1-2', cardsPerSheet: 2, copies: 1, color: true, turns: [0, 90] });
+  assert.equal(j.sheets, 1);
+  assert.equal(j.amount, 2000);              // ID-card price per sheet
+  j = await quote({ mode: 'photo', pages: '3', photoSize: 'passport', photoCount: 8, copies: 3, color: true });
+  assert.equal(j.amount, 3 * 3000);
+  assert.equal(j.options.photoCount, 8);
+  const tooMany = await fetch(`${base}/api/jobs/${job.id}/quote`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{"mode":"photo","photoSize":"passport","photoCount":99}' });
+  assert.equal(tooMany.status, 400);
+  const pv = await fetch(`${base}/api/jobs/${job.id}/preview.pdf`);
+  assert.equal(pv.headers.get('content-type'), 'application/pdf');
+  const doc = await PDFDocument.load(Buffer.from(await pv.arrayBuffer()));
+  assert.equal(doc.getPageCount(), 1);
+  const { width, height } = doc.getPage(0).getSize();
+  assert.ok(Math.abs(width - 595.28) < 1 && Math.abs(height - 841.89) < 1, 'A4 sheet');
+});

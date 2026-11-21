@@ -35,6 +35,8 @@ const SCHEMA = [
     key_hash    TEXT NOT NULL,
     bw_rate     INTEGER NOT NULL,          -- paise per printed page
     color_rate  INTEGER NOT NULL,
+    id_rate     INTEGER NOT NULL DEFAULT 0,  -- paise per ID-card sheet; 0 = normal page rate
+    photo_rate  INTEGER NOT NULL DEFAULT 0,  -- paise per passport-photo sheet; 0 = normal page rate
     has_color   INTEGER NOT NULL DEFAULT 1,
     enabled     INTEGER NOT NULL DEFAULT 1,
     last_seen   INTEGER,                   -- ms, last heartbeat
@@ -46,6 +48,8 @@ const SCHEMA = [
     id             TEXT PRIMARY KEY,
     printer_id     TEXT NOT NULL REFERENCES printers(id),
     state          TEXT NOT NULL,
+    mode           TEXT NOT NULL DEFAULT 'document', -- document | small | idcard | photo
+    options_json   TEXT NOT NULL DEFAULT '{}',
     file_names     TEXT NOT NULL DEFAULT '',
     source_pages   INTEGER NOT NULL DEFAULT 0,
     pages_spec     TEXT NOT NULL DEFAULT 'all',
@@ -90,6 +94,10 @@ const MIGRATIONS = [
   'ALTER TABLE jobs ADD COLUMN pay_expires INTEGER',
   'ALTER TABLE jobs ADD COLUMN refund_vpa TEXT',
   'ALTER TABLE jobs ADD COLUMN quote_amount INTEGER',
+  "ALTER TABLE jobs ADD COLUMN mode TEXT NOT NULL DEFAULT 'document'",
+  "ALTER TABLE jobs ADD COLUMN options_json TEXT NOT NULL DEFAULT '{}'",
+  'ALTER TABLE printers ADD COLUMN id_rate INTEGER NOT NULL DEFAULT 0',
+  'ALTER TABLE printers ADD COLUMN photo_rate INTEGER NOT NULL DEFAULT 0',
 ];
 
 let ready = null;
@@ -118,12 +126,12 @@ const printers = {
   get: (id) => one('SELECT * FROM printers WHERE id = ?', [id]),
 
   /** Returns the printer and its bridge key. The key is shown once and only its hash is kept. */
-  async create({ name, location = '', bwRate, colorRate, hasColor = true }) {
+  async create({ name, location = '', bwRate, colorRate, idRate = 0, photoRate = 0, hasColor = true }) {
     const base = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 20) || 'printer';
     const id = `${base}-${crypto.randomBytes(2).toString('hex')}`;
     const key = crypto.randomBytes(24).toString('base64url');
-    await run(`INSERT INTO printers (id, name, location, key_hash, bw_rate, color_rate, has_color, created_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, [id, name, location, hashKey(key), bwRate, colorRate, hasColor ? 1 : 0, now()]);
+    await run(`INSERT INTO printers (id, name, location, key_hash, bw_rate, color_rate, id_rate, photo_rate, has_color, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [id, name, location, hashKey(key), bwRate, colorRate, idRate, photoRate, hasColor ? 1 : 0, now()]);
     return { printer: await printers.get(id), key };
   },
 
@@ -133,9 +141,17 @@ const printers = {
     return key;
   },
 
-  update: (id, { name, location, bwRate, colorRate, hasColor, enabled }) =>
-    run('UPDATE printers SET name = ?, location = ?, bw_rate = ?, color_rate = ?, has_color = ?, enabled = ? WHERE id = ?',
-      [name, location, bwRate, colorRate, hasColor ? 1 : 0, enabled ? 1 : 0, id]),
+  update: (id, { name, location, bwRate, colorRate, idRate = 0, photoRate = 0, hasColor, enabled }) =>
+    run('UPDATE printers SET name = ?, location = ?, bw_rate = ?, color_rate = ?, id_rate = ?, photo_rate = ?, has_color = ?, enabled = ? WHERE id = ?',
+      [name, location, bwRate, colorRate, idRate, photoRate, hasColor ? 1 : 0, enabled ? 1 : 0, id]),
+
+  /** Price in paise for one printed sheet of this print type. */
+  rate(p, mode, color) {
+    const page = color && p.has_color ? p.color_rate : p.bw_rate;
+    if (mode === 'idcard') return p.id_rate || page;
+    if (mode === 'photo') return p.photo_rate || page;
+    return page;
+  },
 
   async checkKey(id, key) {
     if (!id || !key) return null;

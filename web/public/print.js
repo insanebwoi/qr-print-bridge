@@ -38,7 +38,8 @@
     const pill = $('statusPill');
     pill.textContent = printer.ready ? 'Ready' : printer.online ? 'Needs attention' : 'Offline';
     pill.className = 'pill ' + (printer.ready ? 'ok' : 'bad');
-    $('rates').textContent = `B&W ${rupees(printer.bwRate)}/page` + (printer.hasColor ? ` · Colour ${rupees(printer.colorRate)}/page` : '');
+    $('rates').textContent = `B&W ${rupees(printer.bwRate)}/page` + (printer.hasColor ? ` · Colour ${rupees(printer.colorRate)}/page` : '')
+      + ` · ID card ${rupees(printer.hasColor ? printer.idColorRate : printer.idRate)} · Photos ${rupees(printer.photoRate)}/sheet`;
     if (!printer.hasColor) $('colorField').hidden = true;
     if (!printer.ready && $('stepStatus').hidden) {
       alertBox(printer.online
@@ -81,7 +82,13 @@
       job = (await api(`/api/printers/${encodeURIComponent(printerId)}/jobs`, { method: 'POST', body: fd })).job;
       $('docInfo').textContent = `${job.sourcePages} page${job.sourcePages > 1 ? 's' : ''} · ${job.fileNames}`;
       show('stepOptions');
-      updateTotal();
+      // A single photo is most likely for passport photos; two photos most likely an ID card.
+      const allImages = files.every((f) => /^image\//.test(f.type));
+      if (allImages && files.length === 1) opts.mode = 'photo';
+      else if (allImages && files.length === 2) opts.mode = 'idcard';
+      setColor(opts.mode === 'idcard' || opts.mode === 'photo');
+      renderMode();
+      requestQuote(0);
     } catch (e) {
       alertBox(e.message, true);
     } finally {
@@ -89,54 +96,173 @@
     }
   });
 
-  // ── Step 2: options ──
-  function countPages(spec, total) {
-    if (pagesMode === 'all') return total;
-    const set = new Set();
-    for (const part of spec.split(',').map((x) => x.trim()).filter(Boolean)) {
-      const m = part.match(/^(\d+)(?:\s*-\s*(\d+))?$/);
-      if (!m) return null;
-      let a = +m[1], b = +(m[2] || m[1]); if (a > b) [a, b] = [b, a];
-      if (a < 1 || b > total) return null;
-      for (let i = a; i <= b; i++) set.add(i);
-    }
-    return set.size || null;
+  // ── Step 2: print type, options, live preview ──
+  const opts = { mode: 'document', perSheet: 4, cardsPerSheet: 1, photoSize: 'passport', photoCount: 8, turns: [0, 0] };
+  const PHOTO_COUNTS = { passport: [4, 8, 12, 16, 25], stamp: [16, 32, 48, 80] };
+  const HINTS = {
+    document: '',
+    small: 'Pages are shrunk to fit on one sheet — good for notes and long documents.',
+    idcard: 'Upload the front and back: 2 photos, or a 2-page PDF. Printed at real card size (8.6 × 5.4 cm) with cut lines. Crop your photos to the card edges for the best result.',
+    photo: 'Upload one clear photo with your face in the middle. It is cropped to the exact size, with cut lines.',
+  };
+  let quoteSeq = 0, quoteTimer = null, quoting = null, quoteOk = false;
+
+  function pagesValue() { return pagesMode === 'all' ? 'all' : $('pagesInput').value; }
+
+  function setOn(selector, el) { document.querySelectorAll(selector).forEach((x) => x.classList.toggle('on', x === el)); }
+
+  function setColor(on) {
+    color = Boolean(on && printer?.hasColor);
+    document.querySelectorAll('[data-color]').forEach((x) => x.classList.toggle('on', (x.dataset.color === '1') === color));
   }
 
-  function updateTotal() {
-    if (!job || !printer) return;
-    const pages = countPages($('pagesInput').value, job.sourcePages);
-    const rate = color ? printer.colorRate : printer.bwRate;
-    $('copies').textContent = copies;
-    if (pages == null) {
-      $('totalValue').textContent = '—';
-      $('totalDetail').textContent = `Pages must be between 1 and ${job.sourcePages}`;
-      $('payBtn').disabled = true;
-      return;
-    }
-    const amount = pages * copies * rate;
-    $('totalValue').textContent = rupees(amount);
-    $('totalDetail').textContent = `${pages} page${pages > 1 ? 's' : ''} × ${copies} cop${copies > 1 ? 'ies' : 'y'} × ${rupees(rate)}`;
-    $('payBtn').disabled = false;
-    $('payBtn').textContent = `Pay ${rupees(amount)}`;
+  function renderPhotoCounts() {
+    const list = PHOTO_COUNTS[opts.photoSize];
+    if (!list.includes(opts.photoCount)) opts.photoCount = opts.photoSize === 'stamp' ? 32 : 8;
+    $('photoCounts').innerHTML = list.map((n) => `<button type="button" data-v="${n}" class="${n === opts.photoCount ? 'on' : ''}">${n}</button>`).join('');
   }
+
+  function renderMode() {
+    const m = opts.mode;
+    setOn('[data-mode]', document.querySelector(`[data-mode="${m}"]`));
+    $('modeHint').textContent = HINTS[m];
+    $('smallField').hidden = m !== 'small';
+    $('idField').hidden = m !== 'idcard';
+    $('photoField').hidden = m !== 'photo';
+    $('pagesLabel').textContent = m === 'idcard' ? 'Which pages are the front and back' : m === 'photo' ? 'Which photo' : 'Pages';
+    $('copiesLabel').textContent = m === 'idcard' || m === 'photo' ? 'Sheets' : 'Copies';
+    if (job) $('turnBack').disabled = job.sourcePages < 2;
+    renderPhotoCounts();
+  }
+
+  document.querySelectorAll('[data-mode]').forEach((b) => b.addEventListener('click', () => {
+    opts.mode = b.dataset.mode;
+    opts.turns = [0, 0];
+    // ID cards and photos are usually wanted in colour.
+    setColor(opts.mode === 'idcard' || opts.mode === 'photo');
+    renderMode();
+    requestQuote();
+  }));
+
+  // Chip groups: perSheet, cardsPerSheet, photoSize, photoCount
+  document.querySelectorAll('.chips').forEach((g) => g.addEventListener('click', (e) => {
+    const b = e.target.closest('button'); if (!b) return;
+    const key = g.dataset.group;
+    opts[key] = key === 'photoSize' ? b.dataset.v : Number(b.dataset.v);
+    g.querySelectorAll('button').forEach((x) => x.classList.toggle('on', x === b));
+    if (key === 'photoSize') renderPhotoCounts();
+    requestQuote();
+  }));
+
+  document.querySelectorAll('[data-turn]').forEach((b) => b.addEventListener('click', () => {
+    const i = Number(b.dataset.turn);
+    opts.turns[i] = (opts.turns[i] + 90) % 360;
+    requestQuote();
+  }));
 
   document.querySelectorAll('[data-pages]').forEach((b) => b.addEventListener('click', () => {
     pagesMode = b.dataset.pages;
-    document.querySelectorAll('[data-pages]').forEach((x) => x.classList.toggle('on', x === b));
+    setOn('[data-pages]', b);
     $('pagesInput').hidden = pagesMode !== 'custom';
     if (pagesMode === 'custom') $('pagesInput').focus();
-    updateTotal();
+    requestQuote();
   }));
-  document.querySelectorAll('[data-color]').forEach((b) => b.addEventListener('click', () => {
-    color = b.dataset.color === '1';
-    document.querySelectorAll('[data-color]').forEach((x) => x.classList.toggle('on', x === b));
-    updateTotal();
-  }));
-  $('pagesInput').addEventListener('input', updateTotal);
-  $('copiesMinus').addEventListener('click', () => { copies = Math.max(1, copies - 1); updateTotal(); });
-  $('copiesPlus').addEventListener('click', () => { copies = Math.min(printer?.maxCopies || 20, copies + 1); updateTotal(); });
+  document.querySelectorAll('[data-color]').forEach((b) => b.addEventListener('click', () => { setColor(b.dataset.color === '1'); requestQuote(); }));
+  $('pagesInput').addEventListener('input', () => requestQuote(600));
+  $('copiesMinus').addEventListener('click', () => { copies = Math.max(1, copies - 1); requestQuote(); });
+  $('copiesPlus').addEventListener('click', () => { copies = Math.min(printer?.maxCopies || 20, copies + 1); requestQuote(); });
   $('restartBtn').addEventListener('click', () => location.reload());
+
+  function quoteBody() {
+    return { mode: opts.mode, pages: pagesValue(), copies, color, perSheet: opts.perSheet, cardsPerSheet: opts.cardsPerSheet,
+      photoSize: opts.photoSize, photoCount: opts.photoCount, turns: opts.turns };
+  }
+
+  /** Asks the server to lay out the sheet and price it; runs shortly after the last change. */
+  function requestQuote(delay = 250) {
+    $('copies').textContent = copies;
+    quoteOk = false;
+    $('payBtn').disabled = true;
+    $('totalValue').textContent = '…';
+    clearTimeout(quoteTimer);
+    quoteTimer = setTimeout(runQuote, delay);
+  }
+
+  function runQuote() {
+    const seq = ++quoteSeq;
+    quoting = (async () => {
+      try {
+        const r = await api(`/api/jobs/${job.id}/quote`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(quoteBody()),
+        });
+        if (seq !== quoteSeq) return;
+        job = r.job; quoteOk = true; alertBox('');
+        const rate = job.amount / Math.max(1, job.sheets * job.copies);
+        $('totalValue').textContent = rupees(job.amount);
+        $('totalDetail').textContent = `${job.sheets} sheet${job.sheets > 1 ? 's' : ''} × ${job.copies} × ${rupees(rate)}`;
+        $('payBtn').disabled = false;
+        $('payBtn').textContent = `Pay ${rupees(job.amount)}`;
+        loadPreview(seq);
+      } catch (e) {
+        if (seq !== quoteSeq) return;
+        $('totalValue').textContent = '—';
+        $('totalDetail').textContent = e.message;
+        $('pvMsg').textContent = e.message; $('pvMsg').hidden = false; $('pvCanvas').hidden = true; $('pvNav').hidden = true;
+      }
+    })();
+    return quoting;
+  }
+
+  // ── Preview: draws the real print-ready PDF with pdf.js ──
+  let pdfjsReady = null, pvDoc = null, pvPage = 1;
+  function loadPdfJs() {
+    if (pdfjsReady) return pdfjsReady;
+    pdfjsReady = new Promise((ok, fail) => {
+      const s = document.createElement('script');
+      s.src = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js';
+      s.onload = () => {
+        window.pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+        ok(window.pdfjsLib);
+      };
+      s.onerror = () => { pdfjsReady = null; fail(new Error('Preview could not load')); };
+      document.head.append(s);
+    });
+    return pdfjsReady;
+  }
+
+  async function loadPreview(seq) {
+    $('pvMsg').textContent = 'Preparing preview…';
+    try {
+      const lib = await loadPdfJs();
+      const data = await (await fetch(`/api/jobs/${job.id}/preview.pdf?v=${seq}`, { cache: 'no-store' })).arrayBuffer();
+      if (seq !== quoteSeq) return;
+      pvDoc = await lib.getDocument({ data }).promise;
+      pvPage = Math.min(pvPage, pvDoc.numPages) || 1;
+      await drawPreview();
+    } catch (e) {
+      $('pvMsg').textContent = 'Preview not available on this phone — the price above is still correct.';
+      $('pvMsg').hidden = false; $('pvCanvas').hidden = true;
+    }
+  }
+
+  async function drawPreview() {
+    const page = await pvDoc.getPage(pvPage);
+    const base = page.getViewport({ scale: 1 });
+    const boxW = $('pvBox').clientWidth - 24;
+    const cssW = Math.min(boxW, base.width > base.height ? boxW : boxW * 0.8);
+    const scale = (cssW / base.width) * (window.devicePixelRatio || 1);
+    const vp = page.getViewport({ scale });
+    const cv = $('pvCanvas');
+    cv.width = vp.width; cv.height = vp.height;
+    cv.style.width = cssW + 'px';
+    await page.render({ canvasContext: cv.getContext('2d'), viewport: vp }).promise;
+    cv.hidden = false; $('pvMsg').hidden = true;
+    $('pvInfo').textContent = `Sheet ${pvPage} of ${pvDoc.numPages}`;
+    $('pvNav').hidden = pvDoc.numPages < 2;
+    $('pvPrev').disabled = pvPage <= 1; $('pvNext').disabled = pvPage >= pvDoc.numPages;
+  }
+  $('pvPrev').addEventListener('click', () => { if (pvPage > 1) { pvPage--; drawPreview(); } });
+  $('pvNext').addEventListener('click', () => { if (pvDoc && pvPage < pvDoc.numPages) { pvPage++; drawPreview(); } });
 
   // ── Step 3: pay ──
   function loadCheckout() {
@@ -154,10 +280,11 @@
     const label = btn.textContent;
     btn.disabled = true; btn.textContent = 'Please wait…'; alertBox('');
     try {
-      job = (await api(`/api/jobs/${job.id}/quote`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ pages: pagesMode === 'all' ? 'all' : $('pagesInput').value, copies, color }),
-      })).job;
+      // Make sure the price shown is the one for the latest options.
+      clearTimeout(quoteTimer);
+      if (!quoteOk) await runQuote();
+      else await quoting;
+      if (!quoteOk) throw new Error($('totalDetail').textContent || 'Please check the options.');
       const order = await api(`/api/jobs/${job.id}/order`, { method: 'POST' });
 
       if (order.fake) {
@@ -248,7 +375,8 @@
     $('stIcon').innerHTML = ICONS[kind];
     $('stTitle').textContent = title;
     $('stText').textContent = text + (job.message && kind === 'bad' ? ` (${job.message})` : '');
-    $('stMeta').textContent = `Order ${job.id} · ${job.printPages} page${job.printPages > 1 ? 's' : ''} × ${job.copies} · ${job.color ? 'Colour' : 'B&W'} · ${rupees(job.amount)}`;
+    const TYPE = { document: '', small: 'Small print · ', idcard: 'ID card · ', photo: 'Photos · ' }[job.mode] || '';
+    $('stMeta').textContent = `Order ${job.id} · ${TYPE}${job.sheets} sheet${job.sheets > 1 ? 's' : ''} × ${job.copies} · ${job.color ? 'Colour' : 'B&W'} · ${rupees(job.amount)}`;
     const owed = job.state === 'refund_owed';
     $('refundForm').hidden = !owed || job.refundRequested;
     if (owed && job.refundRequested) $('stText').textContent = 'Thanks. Your refund will be sent to your UPI ID soon. Keep this order number.';

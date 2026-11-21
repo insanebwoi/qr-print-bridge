@@ -32,6 +32,9 @@ function printerView(p) {
   return {
     id: p.id, name: p.name, location: p.location,
     bwRate: p.bw_rate, colorRate: p.color_rate, hasColor: Boolean(p.has_color),
+    idRate: printers.rate(p, 'idcard', false), idColorRate: printers.rate(p, 'idcard', true),
+    photoRate: printers.rate(p, 'photo', true),
+    photoMax: { passport: 25, stamp: 80 },
     online: printers.isOnline(p), ready: printers.canPrint(p),
     alerts: JSON.parse(p.status_json || '{}').reasons || [],
     maxCopies: config.maxCopies,
@@ -42,7 +45,8 @@ function printerView(p) {
 function jobView(j) {
   return {
     id: j.id, state: j.state, message: j.message,
-    sourcePages: j.source_pages, printPages: j.print_pages, pagesSpec: j.pages_spec,
+    sourcePages: j.source_pages, printPages: j.print_pages, sheets: j.print_pages, pagesSpec: j.pages_spec,
+    mode: j.mode || 'document', options: JSON.parse(j.options_json || '{}'),
     copies: j.copies, color: Boolean(j.color), amount: j.amount, amountText: rupees(j.amount),
     fileNames: j.file_names, payMethod: j.pay_method,
     refundRequested: Boolean(j.refund_vpa),
@@ -96,7 +100,9 @@ router.post('/api/printers/:id/jobs', rateLimit, (req, res, next) => {
   }
 });
 
-// 2. Options: pages, copies, colour -> final PDF and price.
+const MODES = ['document', 'small', 'idcard', 'photo'];
+
+// 2. Options: print type, pages, copies, colour -> final PDF and price. Called on every change, for the live preview.
 router.post('/api/jobs/:id/quote', express.json(), async (req, res) => {
   const j = await findJob(req, res); if (!j) return;
   if (!['uploaded', 'quoted'].includes(j.state)) return res.status(409).json({ error: 'This order can no longer be changed.' });
@@ -104,17 +110,23 @@ router.post('/api/jobs/:id/quote', express.json(), async (req, res) => {
   const copies = Math.trunc(Number(req.body.copies || 1));
   if (!(copies >= 1 && copies <= config.maxCopies)) return res.status(400).json({ error: `Copies must be 1 to ${config.maxCopies}.` });
   const color = Boolean(req.body.color) && Boolean(p.has_color);
+  const mode = MODES.includes(req.body.mode) ? req.body.mode : 'document';
+  // Only the options that matter for this print type are kept.
+  const options = {
+    small: { perSheet: Number(req.body.perSheet) || 4 },
+    idcard: { cardsPerSheet: Number(req.body.cardsPerSheet) || 1, turns: req.body.turns },
+    photo: { photoSize: req.body.photoSize === 'stamp' ? 'stamp' : 'passport', photoCount: Number(req.body.photoCount) || 8, turns: req.body.turns },
+    document: {},
+  }[mode];
   try {
-    const indexes = pdf.parsePages(req.body.pages, j.source_pages);
     const source = await storage.get(j.id, 'source.pdf');
     if (!source) return res.status(410).json({ error: 'This upload has expired. Please upload again.' });
-    const out = await pdf.selectPages(source, indexes);
-    await storage.put(j.id, 'print.pdf', out);
-    const rate = color ? p.color_rate : p.bw_rate;
-    const amount = indexes.length * copies * rate;
+    const out = await pdf.layout(source, j.source_pages, { mode, pages: req.body.pages, ...options });
+    await storage.put(j.id, 'print.pdf', out.bytes);
+    const amount = out.sheets * copies * printers.rate(p, mode, color);
     await jobs.set(j.id, {
-      state: 'quoted', pages_spec: String(req.body.pages || 'all').slice(0, 100),
-      print_pages: indexes.length, copies, color: color ? 1 : 0, amount, quote_amount: amount, pay_method: '',
+      state: 'quoted', mode, options_json: JSON.stringify(options), pages_spec: String(req.body.pages || 'all').slice(0, 100),
+      print_pages: out.sheets, copies, color: color ? 1 : 0, amount, quote_amount: amount, pay_method: '',
     });
     res.json({ job: jobView(await jobs.get(j.id)) });
   } catch (e) {
@@ -200,6 +212,15 @@ router.post('/api/jobs/:id/refund-to', express.json(), async (req, res) => {
   await jobs.set(j.id, { refund_vpa: vpa });
   log(`job ${j.id} refund requested to ${vpa}`);
   res.json({ job: jobView(await jobs.get(j.id)) });
+});
+
+// The print-ready PDF, so the customer can see exactly what will print before paying.
+router.get('/api/jobs/:id/preview.pdf', async (req, res) => {
+  const j = await findJob(req, res); if (!j) return;
+  if (!['quoted', 'awaiting_payment'].includes(j.state)) return res.status(404).end();
+  const file = await storage.get(j.id, 'print.pdf');
+  if (!file) return res.status(404).end();
+  res.set('Cache-Control', 'no-store').type('application/pdf').send(file);
 });
 
 router.get('/api/jobs/:id', async (req, res) => {
