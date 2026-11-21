@@ -18,3 +18,7 @@ mock-server/inbox/
 
 .DS_Store
 .claude/
+
+# Vercel CLI link
+.vercel/
+web/.vercel/
