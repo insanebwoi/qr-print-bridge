@@ -1,7 +1,10 @@
+const fs = require('fs');
 const path = require('path');
 const express = require('express');
 const config = require('./config');
-const { startSweeper, log } = require('./lifecycle');
+const db = require('./db');
+const storage = require('./storage');
+const { sweep, log } = require('./lifecycle');
 
 const app = express();
 app.disable('x-powered-by');
@@ -29,9 +32,43 @@ const pub = path.join(__dirname, '..', 'public');
 // Revalidate on every load (ETag), so a new version reaches customers at once.
 app.use(express.static(pub, { index: false, maxAge: 0 }));
 
-// The address inside each printer's QR code.
-app.get('/p/:printerId', (req, res) => res.sendFile(path.join(pub, 'print.html')));
-app.get('/', (req, res) => res.type('text').send(`${config.shopName}: scan the QR code on a printer to print.`));
+/** What still needs setting up, shown on the home page and returned with errors. */
+function setupProblems() {
+  const p = [];
+  if (!config.dbUrl) p.push('Database: add TURSO_DATABASE_URL and TURSO_AUTH_TOKEN (Vercel → Settings → Environment Variables, or connect Turso from the Vercel Marketplace).');
+  if (config.onVercel && storage.kind !== 'vercel-blob') p.push('File storage: create a Blob store (Vercel → Storage → Blob, access Private) and connect it to this project, which adds BLOB_READ_WRITE_TOKEN.');
+  if (!config.adminPassword) p.push('Admin: add ADMIN_PASSWORD.');
+  if (!config.paymentsConfigured && !config.fakePayments) p.push(config.paymentMode === 'upi' ? 'Payments: add UPI_ID (and UPI_NAME).' : 'Payments: add RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET, or UPI_ID for direct UPI.');
+  return p;
+}
+
+// The address inside each printer's QR code. (On Vercel, vercel.json serves this page directly.)
+const printHtml = fs.readFileSync(path.join(__dirname, '..', 'public', 'print.html'), 'utf8');
+app.get('/p/:printerId', (req, res) => res.type('html').send(printHtml));
+
+app.get('/', (req, res) => {
+  const problems = setupProblems();
+  if (!problems.length) return res.type('text').send(`${config.shopName}: scan the QR code on a printer to print.`);
+  res.status(200).type('text').send(`${config.shopName} — setup not finished:\n\n- ${problems.join('\n- ')}\n\nAfter adding settings, redeploy.`);
+});
+
+// Every other route needs the database; create tables on first use and explain if it isn't set up.
+app.use(async (req, res, next) => {
+  try {
+    await db.init();
+    next();
+  } catch (e) {
+    log('database error', e.message);
+    res.status(503).json({ error: 'The service is not set up yet.', setup: setupProblems(), detail: e.message });
+  }
+});
+app.use((req, res, next) => {
+  // Without Blob storage on Vercel, uploads would be lost between requests.
+  if (config.onVercel && storage.kind !== 'vercel-blob' && req.method === 'POST' && req.path.startsWith('/api/printers/')) {
+    return res.status(503).json({ error: 'File storage is not set up yet.', setup: setupProblems() });
+  }
+  next();
+});
 
 app.use(require('./bridge'));
 app.use(require('./customer'));
@@ -43,11 +80,14 @@ app.use((err, req, res, next) => {
 });
 
 if (require.main === module) {
-  startSweeper();
+  // Locally there is a long-running process, so a simple timer does the cleanup.
+  db.init().then(() => sweep()).catch((e) => log('startup', e.message));
+  setInterval(() => sweep().catch((e) => log('sweep error', e.message)), 60_000);
   app.listen(config.port, () => {
     log(`listening on :${config.port}  public URL ${config.publicUrl}`);
     if (!config.adminPassword) log('ADMIN_PASSWORD not set — admin page is off');
-    if (!config.paymentsConfigured) log(config.fakePayments ? 'TEST MODE: payments are simulated' : 'Razorpay keys not set — payment is unavailable');
+    for (const p of setupProblems()) log('setup:', p);
+    if (config.fakePayments && !config.paymentsConfigured) log('TEST MODE: payments are simulated');
   });
 }
 

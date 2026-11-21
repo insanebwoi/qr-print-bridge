@@ -75,6 +75,33 @@ Limits to know about:
 - **Watch the "UPI notifications" table in admin** during the first days. It shows each notification exactly
   as the phone saw it, and why it did or didn't match.
 
+## Hosting on Vercel
+
+Vercel keeps no files between requests, so on Vercel the app uses:
+- **Turso** for the database. It is SQLite-compatible, with a free tier.
+- **Vercel Blob** for print files, as a private store.
+
+On your Mac it still uses `data/`.
+
+1. **Project root:** Vercel → your project → Settings → Build and Deployment → **Root Directory = `web`**.
+2. **Database:**
+   - Go to https://turso.tech, sign up and create a database; pick the Mumbai region if offered.
+   - Copy its **URL** (`libsql://…`) and create a **token**.
+   - Alternatively, use Vercel → Integrations → Marketplace → **Turso**, which adds the variables for you.
+3. **Files:** Vercel → Storage → Create → **Blob**, access **Private**, connected to this project. Vercel adds
+   `BLOB_READ_WRITE_TOKEN`.
+4. **Environment variables** (Settings → Environment Variables):
+   - `TURSO_DATABASE_URL`, `TURSO_AUTH_TOKEN`
+   - `ADMIN_PASSWORD` (a strong one)
+   - `PAYMENT_MODE=upi`, `UPI_ID`, `UPI_NAME`, `SHOP_NAME`
+   - `PUBLIC_URL=https://<your-project>.vercel.app`, or your own domain
+5. **Redeploy.** Open the site's home page: it lists anything still missing, or says it's ready.
+
+Limits on Vercel:
+- **Uploads:** up to **4 MB in total** per order.
+- **Job checks:** the phone checks for jobs every ~8 seconds, so printing starts a few seconds after payment.
+- **Cleanup** runs when the bridge phones send their 30-second heartbeats, so no cron job is needed.
+
 ## Going live
 
 1. **Razorpay** (skip if you use direct UPI)

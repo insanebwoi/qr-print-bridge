@@ -31,12 +31,28 @@ function newRef() {
 const pending = () => jobs.awaitingUpi(MATCH_GRACE_MS);
 
 /** Base price plus 0–99 paise so no two waiting orders have the same amount. */
-function uniqueAmount(base) {
-  const taken = new Set(pending().map((j) => j.amount));
+async function uniqueAmount(base, exceptJobId) {
+  const taken = new Set((await pending()).filter((j) => j.id !== exceptJobId).map((j) => j.amount));
   for (let paise = 0; paise < 100; paise++) {
     if (!taken.has(base + paise)) return base + paise;
   }
   return null;
+}
+
+/** Gives the job a free amount. Re-checks after saving, in case two customers asked at the same moment. */
+async function claimAmount(j) {
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const amount = await uniqueAmount(j.quote_amount || j.amount, j.id);
+    if (amount == null) break;
+    await jobs.set(j.id, {
+      state: 'awaiting_payment', pay_method: 'upi', amount,
+      upi_ref: newRef(), pay_expires: Date.now() + config.upi.payWindowMs,
+    });
+    const clash = (await pending()).filter((x) => x.amount === amount && x.id !== j.id);
+    // On a clash, the order with the smaller id keeps the amount; the other picks again.
+    if (!clash.some((x) => x.id < j.id)) return jobs.get(j.id);
+  }
+  throw new Error('Too many people are paying right now. Please try again in a minute.');
 }
 
 const amountText = (paise) => (paise / 100).toFixed(2);
@@ -58,16 +74,10 @@ async function startPayment(job) {
   const open = j.state === 'awaiting_payment' && j.pay_method === 'upi';
   if (open && j.pay_expires <= Date.now() && j.pay_expires > Date.now() - MATCH_GRACE_MS) {
     // Same amount and reference as before, so a payment already made still matches.
-    jobs.set(j.id, { pay_expires: Date.now() + config.upi.payWindowMs });
-    j = jobs.get(j.id);
+    await jobs.set(j.id, { pay_expires: Date.now() + config.upi.payWindowMs });
+    j = await jobs.get(j.id);
   } else if (!(open && j.pay_expires > Date.now())) {
-    const amount = uniqueAmount(j.quote_amount || j.amount);
-    if (amount == null) throw new Error('Too many people are paying right now. Please try again in a minute.');
-    jobs.set(j.id, {
-      state: 'awaiting_payment', pay_method: 'upi', amount,
-      upi_ref: newRef(), pay_expires: Date.now() + config.upi.payWindowMs,
-    });
-    j = jobs.get(j.id);
+    j = await claimAmount(j);
   }
   const link = payLink(j);
   return {
@@ -106,11 +116,11 @@ function parse(text) {
  * Decide which order (if any) a forwarded notification pays for.
  * Returns { job, result } where job is set only when it is safe to mark it paid.
  */
-function match(text) {
+async function match(text) {
   const { ref, amount, incoming } = parse(text);
   if (!incoming) return { amount, result: 'ignored: not a money-received notification' };
   if (amount == null) return { amount, result: 'ignored: no amount found' };
-  const waiting = pending();
+  const waiting = await pending();
   if (ref) {
     const j = waiting.find((x) => x.upi_ref === ref);
     if (!j) return { amount, result: `no waiting order with reference ${ref}` };
@@ -127,19 +137,19 @@ function match(text) {
  * Called when a bridge phone forwards a notification.
  * `markPaid` is passed in to avoid a circular import with lifecycle.js.
  */
-function handleNotification(printerId, body, markPaid) {
+async function handleNotification(printerId, body, markPaid) {
   const pkg = String(body.package || '').slice(0, 100);
   const text = [body.title, body.text, body.bigText, body.subText]
     .filter(Boolean).map(String).join(' · ').replace(/\s+/g, ' ').slice(0, 600);
   const deviceKey = `${printerId}|${pkg}|${String(body.key || '').slice(0, 200)}|${Number(body.postTime) || 0}`;
   if (!pkg || !text) return { result: 'ignored: empty' };
 
-  if (!upiEvents.add({ deviceKey, printerId, package: pkg, text, result: 'processing' })) {
+  if (!(await upiEvents.add({ deviceKey, printerId, package: pkg, text, result: 'processing' }))) {
     return { result: 'duplicate' };
   }
-  const { job, amount, result } = match(text);
-  if (job) markPaid(job, `upi_${job.upi_ref}`);
-  upiEvents.setResult(deviceKey, job ? job.id : null, result, amount);
+  const { job, amount, result } = await match(text);
+  if (job) await markPaid(job, `upi_${job.upi_ref}`);
+  await upiEvents.setResult(deviceKey, job ? job.id : null, result, amount);
   return { result, jobId: job?.id };
 }
 

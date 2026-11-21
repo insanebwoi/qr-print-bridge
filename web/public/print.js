@@ -70,6 +70,10 @@
 
   $('uploadBtn').addEventListener('click', async () => {
     const btn = $('uploadBtn');
+    const totalMb = files.reduce((n, f) => n + f.size, 0) / 1048576;
+    if (cfg.maxUploadMb && totalMb > cfg.maxUploadMb) {
+      return alertBox(`Files are too large (${totalMb.toFixed(1)} MB). Up to ${cfg.maxUploadMb} MB in total — send fewer files at a time, or a smaller PDF.`, true);
+    }
     btn.disabled = true; btn.textContent = 'Uploading…'; alertBox('');
     try {
       const fd = new FormData();

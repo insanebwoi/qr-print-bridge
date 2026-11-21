@@ -1,13 +1,12 @@
-const fs = require('fs');
-const path = require('path');
 const express = require('express');
 const multer = require('multer');
 const config = require('./config');
-const { printers, jobs, jobDir } = require('./db');
+const { printers, jobs } = require('./db');
+const storage = require('./storage');
 const pdf = require('./pdf');
 const payments = require('./payments');
 const upi = require('./upi');
-const { markPaid, log } = require('./lifecycle');
+const { markPaid, maybeSweep, log } = require('./lifecycle');
 
 const router = express.Router();
 const upload = multer({
@@ -50,18 +49,18 @@ function jobView(j) {
   };
 }
 
-function findJob(req, res) {
-  const j = jobs.get(String(req.params.id));
+async function findJob(req, res) {
+  const j = await jobs.get(String(req.params.id));
   if (!j) { res.status(404).json({ error: 'Order not found' }); return null; }
   return j;
 }
 
 router.get('/api/config', (req, res) => {
-  res.json({ shopName: config.shopName, fakePayments: config.fakePayments, paymentsConfigured: config.paymentsConfigured, paymentMode: config.paymentMode });
+  res.json({ shopName: config.shopName, fakePayments: config.fakePayments, paymentsConfigured: config.paymentsConfigured, paymentMode: config.paymentMode, maxUploadMb: config.maxUploadMb });
 });
 
-router.get('/api/printers/:id', (req, res) => {
-  const p = printers.get(String(req.params.id));
+router.get('/api/printers/:id', async (req, res) => {
+  const p = await printers.get(String(req.params.id));
   if (!p || !p.enabled) return res.status(404).json({ error: 'This printer QR is not active.' });
   res.json(printerView(p));
 });
@@ -77,7 +76,7 @@ router.post('/api/printers/:id/jobs', rateLimit, (req, res, next) => {
     next();
   });
 }, async (req, res) => {
-  const p = printers.get(String(req.params.id));
+  const p = await printers.get(String(req.params.id));
   if (!p || !p.enabled) return res.status(404).json({ error: 'This printer QR is not active.' });
   if (!req.files?.length) return res.status(400).json({ error: 'Choose a file first.' });
   try {
@@ -87,10 +86,9 @@ router.post('/api/printers/:id/jobs', rateLimit, (req, res, next) => {
       return res.status(400).json({ error: `Up to ${config.maxPagesPerOrder} pages per order. This has ${pages}.` });
     }
     const names = req.files.map((f) => f.originalname).join(', ').slice(0, 300);
-    const id = jobs.create(p.id, names, pages);
-    fs.mkdirSync(jobDir(id), { recursive: true });
-    fs.writeFileSync(path.join(jobDir(id), 'source.pdf'), Buffer.from(await doc.save()));
-    res.json({ job: jobView(jobs.get(id)) });
+    const id = await jobs.create(p.id, names, pages);
+    await storage.put(id, 'source.pdf', Buffer.from(await doc.save()));
+    res.json({ job: jobView(await jobs.get(id)) });
   } catch (e) {
     if (e instanceof pdf.UserError) return res.status(400).json({ error: e.message });
     log('upload error', e);
@@ -100,23 +98,25 @@ router.post('/api/printers/:id/jobs', rateLimit, (req, res, next) => {
 
 // 2. Options: pages, copies, colour -> final PDF and price.
 router.post('/api/jobs/:id/quote', express.json(), async (req, res) => {
-  const j = findJob(req, res); if (!j) return;
+  const j = await findJob(req, res); if (!j) return;
   if (!['uploaded', 'quoted'].includes(j.state)) return res.status(409).json({ error: 'This order can no longer be changed.' });
-  const p = printers.get(j.printer_id);
+  const p = await printers.get(j.printer_id);
   const copies = Math.trunc(Number(req.body.copies || 1));
   if (!(copies >= 1 && copies <= config.maxCopies)) return res.status(400).json({ error: `Copies must be 1 to ${config.maxCopies}.` });
   const color = Boolean(req.body.color) && Boolean(p.has_color);
   try {
     const indexes = pdf.parsePages(req.body.pages, j.source_pages);
-    const out = await pdf.selectPages(fs.readFileSync(path.join(jobDir(j.id), 'source.pdf')), indexes);
-    fs.writeFileSync(path.join(jobDir(j.id), 'print.pdf'), out);
+    const source = await storage.get(j.id, 'source.pdf');
+    if (!source) return res.status(410).json({ error: 'This upload has expired. Please upload again.' });
+    const out = await pdf.selectPages(source, indexes);
+    await storage.put(j.id, 'print.pdf', out);
     const rate = color ? p.color_rate : p.bw_rate;
     const amount = indexes.length * copies * rate;
-    jobs.set(j.id, {
+    await jobs.set(j.id, {
       state: 'quoted', pages_spec: String(req.body.pages || 'all').slice(0, 100),
       print_pages: indexes.length, copies, color: color ? 1 : 0, amount, quote_amount: amount, pay_method: '',
     });
-    res.json({ job: jobView(jobs.get(j.id)) });
+    res.json({ job: jobView(await jobs.get(j.id)) });
   } catch (e) {
     if (e instanceof pdf.UserError) return res.status(400).json({ error: e.message });
     log('quote error', e);
@@ -126,16 +126,16 @@ router.post('/api/jobs/:id/quote', express.json(), async (req, res) => {
 
 // 3. Pay: refuse when the printer can't print right now, so nobody pays for nothing.
 router.post('/api/jobs/:id/order', async (req, res) => {
-  const j = findJob(req, res); if (!j) return;
+  const j = await findJob(req, res); if (!j) return;
   if (!['quoted', 'awaiting_payment'].includes(j.state)) return res.status(409).json({ error: 'This order is not ready for payment.' });
-  const p = printers.get(j.printer_id);
+  const p = await printers.get(j.printer_id);
   if (!printers.canPrint(p)) {
     return res.status(409).json({ error: 'The printer is not available right now (offline or out of paper). Please ask at the counter.' });
   }
   if (j.amount < 100) return res.status(400).json({ error: 'The minimum online payment is ₹1.' });
 
   if (config.fakePayments && !config.paymentsConfigured) {
-    jobs.set(j.id, { state: 'awaiting_payment', pay_method: 'fake', order_id: `fake_order_${j.id}` });
+    await jobs.set(j.id, { state: 'awaiting_payment', pay_method: 'fake', order_id: `fake_order_${j.id}` });
     return res.json({ fake: true, amount: j.amount });
   }
   if (!config.paymentsConfigured) return res.status(503).json({ error: 'Online payment is not set up yet.' });
@@ -150,7 +150,7 @@ router.post('/api/jobs/:id/order', async (req, res) => {
 
   try {
     const order = await payments.createOrder(j);
-    jobs.set(j.id, { state: 'awaiting_payment', pay_method: 'razorpay', order_id: order.id });
+    await jobs.set(j.id, { state: 'awaiting_payment', pay_method: 'razorpay', order_id: order.id });
     res.json({
       keyId: config.razorpay.keyId, orderId: order.id, amount: order.amount,
       name: config.shopName, description: `${j.print_pages} page${j.print_pages > 1 ? 's' : ''} × ${j.copies} · ${j.color ? 'Colour' : 'B&W'}`,
@@ -163,7 +163,7 @@ router.post('/api/jobs/:id/order', async (req, res) => {
 
 // 4a. Checkout finished on the phone: verify the signature on the server before trusting it.
 router.post('/api/jobs/:id/verify', express.json(), async (req, res) => {
-  const j = findJob(req, res); if (!j) return;
+  const j = await findJob(req, res); if (!j) return;
   const { razorpay_order_id: orderId, razorpay_payment_id: paymentId, razorpay_signature: sig } = req.body || {};
   if (!orderId || orderId !== j.order_id || !payments.verifyCheckoutSignature(orderId, paymentId, sig)) {
     return res.status(400).json({ error: 'Payment could not be verified. If money was taken, it will be refunded.' });
@@ -177,45 +177,47 @@ router.post('/api/jobs/:id/verify', express.json(), async (req, res) => {
   } catch (e) {
     log('payment lookup failed, trusting signature', e.message);
   }
-  markPaid(j, paymentId);
-  res.json({ job: jobView(jobs.get(j.id)) });
+  await markPaid(j, paymentId);
+  res.json({ job: jobView(await jobs.get(j.id)) });
 });
 
 // 4b. Test-only payment, when DEV_FAKE_PAYMENTS=1 and no Razorpay keys are set.
-router.post('/api/jobs/:id/fake-pay', (req, res) => {
+router.post('/api/jobs/:id/fake-pay', async (req, res) => {
   if (!(config.fakePayments && !config.paymentsConfigured)) return res.status(404).end();
-  const j = findJob(req, res); if (!j) return;
+  const j = await findJob(req, res); if (!j) return;
   if (j.state !== 'awaiting_payment') return res.status(409).json({ error: 'Not awaiting payment.' });
-  markPaid(j, `fake_${Date.now()}`);
-  res.json({ job: jobView(jobs.get(j.id)) });
+  await markPaid(j, `fake_${Date.now()}`);
+  res.json({ job: jobView(await jobs.get(j.id)) });
 });
 
 // UPI orders can't be refunded automatically: the customer tells us where to send the money back.
-router.post('/api/jobs/:id/refund-to', express.json(), (req, res) => {
-  const j = findJob(req, res); if (!j) return;
+router.post('/api/jobs/:id/refund-to', express.json(), async (req, res) => {
+  const j = await findJob(req, res); if (!j) return;
   if (j.state !== 'refund_owed') return res.status(409).json({ error: 'No refund is due on this order.' });
   if (j.refund_vpa) return res.status(409).json({ error: 'Refund details were already sent.' });
   const vpa = String(req.body?.vpa || '').trim();
   if (!/^[\w.\-]{2,256}@[a-zA-Z]{2,64}$/.test(vpa)) return res.status(400).json({ error: 'Enter a UPI ID like name@okhdfcbank.' });
-  jobs.set(j.id, { refund_vpa: vpa });
+  await jobs.set(j.id, { refund_vpa: vpa });
   log(`job ${j.id} refund requested to ${vpa}`);
-  res.json({ job: jobView(jobs.get(j.id)) });
+  res.json({ job: jobView(await jobs.get(j.id)) });
 });
 
-router.get('/api/jobs/:id', (req, res) => {
-  const j = findJob(req, res); if (!j) return;
+router.get('/api/jobs/:id', async (req, res) => {
+  const j = await findJob(req, res); if (!j) return;
   res.json({ job: jobView(j) });
+  // Customers waiting on this page also keep the cleanup running.
+  if (j.state === 'paid') await maybeSweep();
 });
 
 // Razorpay webhook: a backup in case the customer's phone closes before /verify runs.
-router.post('/api/razorpay/webhook', express.raw({ type: '*/*', limit: '1mb' }), (req, res) => {
+router.post('/api/razorpay/webhook', express.raw({ type: '*/*', limit: '1mb' }), async (req, res) => {
   if (!payments.verifyWebhook(req.body, req.get('x-razorpay-signature'))) return res.status(400).end();
   let evt;
   try { evt = JSON.parse(req.body.toString('utf8')); } catch { return res.status(400).end(); }
   const pay = evt?.payload?.payment?.entity;
   if (pay && ['payment.captured', 'order.paid'].includes(evt.event)) {
-    const j = jobs.byOrder(pay.order_id);
-    if (j && pay.amount === j.amount) markPaid(j, pay.id);
+    const j = await jobs.byOrder(pay.order_id);
+    if (j && pay.amount === j.amount) await markPaid(j, pay.id);
   }
   res.status(200).end();
 });

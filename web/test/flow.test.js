@@ -8,6 +8,11 @@ const path = require('path');
 const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qrprint-test-'));
 process.env.DATA_DIR = dataDir;
 process.env.DEV_FAKE_PAYMENTS = '1';
+// Set everything a local .env might set, so the tests never depend on it.
+process.env.PAYMENT_MODE = 'razorpay';
+process.env.UPI_ID = '';
+process.env.TURSO_DATABASE_URL = '';
+process.env.BLOB_READ_WRITE_TOKEN = '';
 process.env.RAZORPAY_KEY_ID = '';
 process.env.RAZORPAY_KEY_SECRET = '';
 process.env.ADMIN_PASSWORD = 'secret';
@@ -15,7 +20,7 @@ process.env.DEFAULT_BW_RATE = '2';
 
 const { PDFDocument } = require('pdf-lib');
 const app = require('../src/server');
-const { printers, jobs } = require('../src/db');
+const { printers, jobs, rawRun, init } = require('../src/db');
 const { parsePages } = require('../src/pdf');
 const { sweep } = require('../src/lifecycle');
 
@@ -25,7 +30,8 @@ before(async () => {
   server = app.listen(0);
   await new Promise((r) => server.once('listening', r));
   base = `http://127.0.0.1:${server.address().port}`;
-  ({ printer, key } = printers.create({ name: 'Test Printer', bwRate: 200, colorRate: 1000 }));
+  await init();
+  ({ printer, key } = await printers.create({ name: 'Test Printer', bwRate: 200, colorRate: 1000 }));
 });
 after(() => { server.close(); fs.rmSync(dataDir, { recursive: true, force: true }); });
 
@@ -148,10 +154,9 @@ test('paid job never picked up is refunded by the sweeper', async () => {
   await heartbeat(true);
   const job = await upload();
   await quoteAndPay(job.id, { pages: '1', copies: 1 });
-  require('../src/db').db.prepare('UPDATE jobs SET updated_at = ? WHERE id = ?').run(Date.now() - 21 * 60_000, job.id);
-  sweep();
-  await new Promise((r) => setTimeout(r, 50));
-  assert.equal(jobs.get(job.id).state, 'refunded');
+  await rawRun('UPDATE jobs SET updated_at = ? WHERE id = ?', [Date.now() - 21 * 60_000, job.id]);
+  await sweep();
+  assert.equal((await jobs.get(job.id)).state, 'refunded');
 });
 
 test('admin page needs the password, and shows the poster', async () => {

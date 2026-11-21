@@ -57,9 +57,9 @@ code,.key{font-family:ui-monospace,Menlo,monospace;background:#eef2ff;padding:2p
 
 const STATE_CLASS = { done: 'ok', failed: 'bad', refunded: 'bad', refund_failed: 'bad', refund_owed: 'bad', stuck: 'bad' };
 
-function upiSection() {
+async function upiSection() {
   if (config.paymentMode !== 'upi') return '';
-  const owed = jobs.refundsOwed();
+  const owed = await jobs.refundsOwed();
   const owedRows = owed.map((j) => {
     const link = j.refund_vpa ? `upi://pay?${new URLSearchParams({ pa: j.refund_vpa, am: (j.amount / 100).toFixed(2), cu: 'INR', tn: `Refund ${j.id}` })}` : '';
     return `<tr><td><code>${esc(j.id)}</code></td><td>${rupees(j.amount)}</td>
@@ -68,7 +68,7 @@ function upiSection() {
       <td>${link ? `<a class="btn gray" href="${esc(link)}">Pay from this phone</a> ` : ''}
         <form method="post" action="/admin/jobs/${esc(j.id)}/refunded" class="inline" onsubmit="return confirm('Mark ${rupees(j.amount)} as refunded?')"><button>Mark refunded</button></form></td></tr>`;
   }).join('');
-  const events = upiEvents.recent(30).map((e) => `<tr>
+  const events = (await upiEvents.recent(30)).map((e) => `<tr>
       <td>${new Date(e.created_at).toLocaleString('en-IN', { dateStyle: 'short', timeStyle: 'medium' })}</td>
       <td>${esc(e.package.split('.').slice(-2).join('.'))}</td>
       <td style="white-space:normal;min-width:260px">${esc(e.text)}</td>
@@ -83,12 +83,13 @@ function upiSection() {
     <table class="tbl"><tr><th>Time</th><th>App</th><th>Notification</th><th>Amount</th><th>Result</th></tr>${events || '<tr><td colspan="5" class="muted">Nothing yet.</td></tr>'}</table>`;
 }
 
-router.get('/admin', (req, res) => {
+router.get('/admin', async (req, res) => {
   const startOfDay = new Date(); startOfDay.setHours(0, 0, 0, 0);
-  const today = jobs.earningsSince(startOfDay.getTime());
-  const month = jobs.earningsSince(new Date(startOfDay.getFullYear(), startOfDay.getMonth(), 1).getTime());
-  const list = printers.all();
-  const recent = jobs.recent(100);
+  const today = await jobs.earningsSince(startOfDay.getTime());
+  const month = await jobs.earningsSince(new Date(startOfDay.getFullYear(), startOfDay.getMonth(), 1).getTime());
+  const list = await printers.all();
+  const recent = await jobs.recent(100);
+  const upiHtml = await upiSection();
 
   const warnings = [];
   if (!config.paymentsConfigured) {
@@ -96,7 +97,7 @@ router.get('/admin', (req, res) => {
       : config.paymentMode === 'upi' ? 'UPI_ID is not set — customers cannot pay yet.' : 'Razorpay keys are not set — customers cannot pay yet.');
   }
   if (config.paymentMode === 'upi' && config.paymentsConfigured) {
-    const lastEvent = upiEvents.recent(1)[0];
+    const lastEvent = (await upiEvents.recent(1))[0];
     if (!lastEvent || Date.now() - lastEvent.created_at > 24 * 3600_000) {
       warnings.push('Direct UPI: no payment notification received in the last 24 hours. Check that a bridge phone has "Payment listener" switched on.');
     }
@@ -155,7 +156,7 @@ router.get('/admin', (req, res) => {
       <label>Colour<select name="hasColor"><option value="1">Yes</option><option value="0">No</option></select></label>
       <button>Add printer</button>
     </form>
-    ${upiSection()}
+    ${upiHtml}
     <h2>Recent orders</h2>
     <table class="tbl"><tr><th>Time</th><th>Order</th><th>Printer</th><th>Pages</th><th>Amount</th><th>State</th><th></th></tr>${jobRows || '<tr><td colspan="7" class="muted">No paid orders yet.</td></tr>'}</table>
   `));
@@ -173,10 +174,10 @@ function keyPage(p, key, isNew) {
     <p><a class="btn" href="/admin/printers/${esc(p.id)}/poster" target="_blank">Open QR poster</a> <a class="btn gray" href="/admin">Back to admin</a></p>`);
 }
 
-router.post('/admin/printers', (req, res) => {
+router.post('/admin/printers', async (req, res) => {
   const name = String(req.body.name || '').trim().slice(0, 60);
   if (!name) return res.redirect('/admin');
-  const { printer, key } = printers.create({
+  const { printer, key } = await printers.create({
     name, location: String(req.body.location || '').trim().slice(0, 100),
     bwRate: toPaise(req.body.bw), colorRate: toPaise(req.body.color), hasColor: req.body.hasColor === '1',
   });
@@ -184,10 +185,10 @@ router.post('/admin/printers', (req, res) => {
   res.send(keyPage(printer, key, true));
 });
 
-router.post('/admin/printers/:id', (req, res) => {
-  const p = printers.get(String(req.params.id));
+router.post('/admin/printers/:id', async (req, res) => {
+  const p = await printers.get(String(req.params.id));
   if (!p) return res.status(404).send('Not found');
-  printers.update(p.id, {
+  await printers.update(p.id, {
     name: String(req.body.name || p.name).slice(0, 60), location: String(req.body.location ?? p.location).slice(0, 100),
     bwRate: toPaise(req.body.bw), colorRate: toPaise(req.body.color),
     hasColor: req.body.hasColor === '1', enabled: req.body.enabled === '1',
@@ -195,21 +196,21 @@ router.post('/admin/printers/:id', (req, res) => {
   res.redirect('/admin');
 });
 
-router.post('/admin/printers/:id/reset-key', (req, res) => {
-  const p = printers.get(String(req.params.id));
+router.post('/admin/printers/:id/reset-key', async (req, res) => {
+  const p = await printers.get(String(req.params.id));
   if (!p) return res.status(404).send('Not found');
-  res.send(keyPage(p, printers.resetKey(p.id), false));
+  res.send(keyPage(p, await printers.resetKey(p.id), false));
 });
 
 router.get('/admin/printers/:id/qr.png', async (req, res) => {
-  const p = printers.get(String(req.params.id));
+  const p = await printers.get(String(req.params.id));
   if (!p) return res.status(404).end();
   res.type('png').send(await QRCode.toBuffer(qrUrl(p.id), { width: 900, margin: 2, errorCorrectionLevel: 'M' }));
 });
 
 // A printable A4 poster to stick next to the printer.
 router.get('/admin/printers/:id/poster', async (req, res) => {
-  const p = printers.get(String(req.params.id));
+  const p = await printers.get(String(req.params.id));
   if (!p) return res.status(404).send('Not found');
   const svg = await QRCode.toString(qrUrl(p.id), { type: 'svg', margin: 1, errorCorrectionLevel: 'M' });
   res.send(`<!doctype html><html><head><meta charset="utf-8"><title>QR poster — ${esc(p.name)}</title><style>
@@ -235,17 +236,17 @@ router.get('/admin/printers/:id/poster', async (req, res) => {
   </div></body></html>`);
 });
 
-router.post('/admin/jobs/:id/refunded', (req, res) => {
-  const j = jobs.get(String(req.params.id));
+router.post('/admin/jobs/:id/refunded', async (req, res) => {
+  const j = await jobs.get(String(req.params.id));
   if (j && j.state === 'refund_owed') {
-    jobs.set(j.id, { state: 'refunded', refund_id: 'manual' });
+    await jobs.set(j.id, { state: 'refunded', refund_id: 'manual' });
     log(`job ${j.id} refund marked as sent by admin`);
   }
   res.redirect('/admin');
 });
 
 router.post('/admin/jobs/:id/refund', async (req, res) => {
-  const j = jobs.get(String(req.params.id));
+  const j = await jobs.get(String(req.params.id));
   if (j && j.payment_id && ['done', 'stuck', 'sent', 'printing', 'refund_failed'].includes(j.state)) {
     await failAndRefund(j, 'Refunded by admin');
   }

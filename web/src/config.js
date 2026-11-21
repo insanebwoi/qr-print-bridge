@@ -7,11 +7,23 @@ if (fs.existsSync(envFile)) process.loadEnvFile(envFile);
 const env = process.env;
 const rupeesToPaise = (v, d) => Math.round(Number(v ?? d) * 100);
 
+const onVercel = Boolean(env.VERCEL);
+const dataDir = path.resolve(env.DATA_DIR || path.join(__dirname, '..', 'data'));
+
 const config = {
+  onVercel,
   port: Number(env.PORT || 3000),
   // The address customers' phones open from the QR code, e.g. https://print.yourapp.in
-  publicUrl: (env.PUBLIC_URL || `http://localhost:${env.PORT || 3000}`).replace(/\/+$/, ''),
-  dataDir: path.resolve(env.DATA_DIR || path.join(__dirname, '..', 'data')),
+  publicUrl: (env.PUBLIC_URL
+    || (env.VERCEL_PROJECT_PRODUCTION_URL ? `https://${env.VERCEL_PROJECT_PRODUCTION_URL}` : '')
+    || `http://localhost:${env.PORT || 3000}`).replace(/\/+$/, ''),
+  dataDir,
+  // Turso on Vercel; a local SQLite file otherwise.
+  dbUrl: env.TURSO_DATABASE_URL || env.LIBSQL_URL || (onVercel ? '' : `file:${path.join(dataDir, 'print.db')}`),
+  dbToken: env.TURSO_AUTH_TOKEN || env.LIBSQL_AUTH_TOKEN || '',
+  // Vercel functions accept request bodies up to ~4.5 MB.
+  // How long the bridge's "any job?" request waits. Kept short on Vercel.
+  longPollSec: Number(env.LONG_POLL_SEC || (onVercel ? 8 : 25)),
   adminPassword: env.ADMIN_PASSWORD || '',
   razorpay: {
     keyId: env.RAZORPAY_KEY_ID || '',
@@ -31,7 +43,7 @@ const config = {
   shopName: env.SHOP_NAME || 'QR Print',
   defaultBwRate: rupeesToPaise(env.DEFAULT_BW_RATE, 3),
   defaultColorRate: rupeesToPaise(env.DEFAULT_COLOR_RATE, 10),
-  maxUploadMb: Number(env.MAX_UPLOAD_MB || 25),
+  maxUploadMb: Number(env.MAX_UPLOAD_MB || (onVercel ? 4 : 25)),
   maxPagesPerOrder: Number(env.MAX_PAGES_PER_ORDER || 100),
   maxCopies: Number(env.MAX_COPIES || 20),
   // A printer counts as online if it sent a heartbeat this recently.

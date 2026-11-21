@@ -9,12 +9,12 @@ const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qrprint-upi-'));
 Object.assign(process.env, {
   DATA_DIR: dataDir, DEV_FAKE_PAYMENTS: '0', PAYMENT_MODE: 'upi',
   UPI_ID: 'shop@okaxis', UPI_NAME: 'Test Shop', ADMIN_PASSWORD: 'secret',
-  RAZORPAY_KEY_ID: '', RAZORPAY_KEY_SECRET: '',
+  RAZORPAY_KEY_ID: '', RAZORPAY_KEY_SECRET: '', TURSO_DATABASE_URL: '', BLOB_READ_WRITE_TOKEN: '',
 });
 
 const { PDFDocument } = require('pdf-lib');
 const app = require('../src/server');
-const { printers, jobs } = require('../src/db');
+const { printers, jobs, init } = require('../src/db');
 const upi = require('../src/upi');
 
 let server, base, printer, key;
@@ -22,7 +22,8 @@ before(async () => {
   server = app.listen(0);
   await new Promise((r) => server.once('listening', r));
   base = `http://127.0.0.1:${server.address().port}`;
-  ({ printer, key } = printers.create({ name: 'UPI Printer', bwRate: 200, colorRate: 1000 }));
+  await init();
+  ({ printer, key } = await printers.create({ name: 'UPI Printer', bwRate: 200, colorRate: 1000 }));
   await bridge('/api/bridge/heartbeat', { printerReachable: true, ready: true });
 });
 after(() => { server.close(); fs.rmSync(dataDir, { recursive: true, force: true }); });
@@ -144,5 +145,5 @@ test('failed print → refund owed → customer gives UPI ID → admin marks ref
   assert.match(adminPage, /Refunds owed/);
   const m = await fetch(`${base}/admin/jobs/${o.id}/refunded`, { method: 'POST', headers: auth, redirect: 'manual' });
   assert.equal(m.status, 302);
-  assert.equal(jobs.get(o.id).state, 'refunded');
+  assert.equal((await jobs.get(o.id)).state, 'refunded');
 });
