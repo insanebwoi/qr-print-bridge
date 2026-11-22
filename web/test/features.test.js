@@ -234,3 +234,15 @@ test('paper sizes and fit: A3 sheets cost 2×, fill/actual sizes, phone is told 
   assert.equal(Math.round(sd.getPage(0).getWidth()), 1191);
   await assert.rejects(pdfMod.layout(src, 2, { mode: 'photo', pages: '1', photoSize: 'passport', photoCount: 25, paper: 'a5' }), /fit on one A5/);
 });
+
+test('admin shows a phone setup QR with the new key', async () => {
+  const auth = { Authorization: 'Basic ' + Buffer.from('a:secret').toString('base64'), 'Content-Type': 'application/x-www-form-urlencoded' };
+  const html = await (await fetch(`${base}/admin/printers`, { method: 'POST', headers: auth, body: 'name=Setup+test&bw=2&color=10&hasColor=1' })).text();
+  assert.match(html, /Scan with the Print Bridge app/);
+  assert.match(html, /<svg/);
+  const key = html.match(/Bridge key<br><span class="key">([^<]+)</)[1];
+  const id = html.match(/Printer ID<br><span class="key">([^<]+)</)[1];
+  assert.ok(await printers.checkKey(id, key), 'key on the page works');
+  const reset = await (await fetch(`${base}/admin/printers/${id}/reset-key`, { method: 'POST', headers: auth })).text();
+  assert.match(reset, /Scan with the Print Bridge app/);
+});
