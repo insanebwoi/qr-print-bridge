@@ -5,6 +5,7 @@ const storage = require('./storage');
 const { markPaid, failAndRefund, deleteFiles, maybeSweep, log } = require('./lifecycle');
 const upi = require('./upi');
 const { posterPdf } = require('./poster');
+const { PAPERS } = require('./pdf');
 
 /** The API the Android bridge app calls. See ../API.md. */
 const router = express.Router();
@@ -30,7 +31,10 @@ async function takeJob(printerId) {
   // Once handed out it is never handed out again automatically, so nothing prints twice.
   if (!(await jobs.transition(j.id, ['paid'], 'sent'))) return null;
   log(`job ${j.id} sent to ${printerId}`);
-  return { id: j.id, fileUrl: `/api/bridge/jobs/${j.id}/file`, copies: j.copies, color: Boolean(j.color), name: `Order ${j.id}` };
+  let paper = 'a4';
+  try { paper = JSON.parse(j.options_json || '{}').paper || 'a4'; } catch {}
+  const media = (PAPERS[paper] || PAPERS.a4).media;
+  return { id: j.id, fileUrl: `/api/bridge/jobs/${j.id}/file`, copies: j.copies, color: Boolean(j.color), name: `Order ${j.id}`, media };
 }
 
 // Test page: this printer's QR poster, so a good test print is also the poster to stick up.

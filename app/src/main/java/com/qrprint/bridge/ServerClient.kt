@@ -7,7 +7,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 /** A paid job the server wants printed. The file is already a print-ready PDF. */
-data class ServerJob(val id: String, val fileUrl: String, val copies: Int, val color: Boolean, val name: String)
+data class ServerJob(val id: String, val fileUrl: String, val copies: Int, val color: Boolean, val name: String, val paper: Paper = Paper.A4)
 
 /**
  * Talks to your web app's server. The bridge only ever makes outgoing requests,
@@ -60,6 +60,7 @@ class ServerClient(private val settings: Settings) {
                         copies = j.optInt("copies", 1).coerceIn(1, 99),
                         color = j.optBoolean("color", false),
                         name = j.optString("name", "Job ${j.getString("id")}"),
+                        paper = Paper.fromMedia(j.optString("media", Paper.A4.media)),
                     )
                 }
                 401, 403 -> throw ServerException("Server refused the printer ID or key ($code)")
@@ -126,6 +127,7 @@ class ServerClient(private val settings: Settings) {
                 .put("reasons", JSONArray(info.reasons))
                 .put("formats", JSONArray(info.formats))
                 .put("stateMessage", info.stateMessage)
+                .put("media", JSONArray(info.media.take(40)))
                 .put("markers", JSONArray(info.markers.map {
                     JSONObject().put("name", it.name).put("color", it.color).put("type", it.type)
                         .put("level", it.level).put("low", it.low)
@@ -136,6 +138,6 @@ class ServerClient(private val settings: Settings) {
     }
 }
 
-object BuildConfigVersion { const val NAME = "0.3.0" }
+object BuildConfigVersion { const val NAME = "0.4.0" }
 
 class ServerException(message: String) : Exception(message)

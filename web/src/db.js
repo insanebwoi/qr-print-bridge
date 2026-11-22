@@ -39,6 +39,7 @@ const SCHEMA = [
     photo_rate  INTEGER NOT NULL DEFAULT 0,  -- paise per passport-photo sheet; 0 = normal page rate
     has_color   INTEGER NOT NULL DEFAULT 1,
     free        INTEGER NOT NULL DEFAULT 0,  -- 1 = kiosk: prints without payment
+    paper_sizes TEXT NOT NULL DEFAULT 'a4',  -- sheet sizes loaded/offered, e.g. 'a4,a3'
     enabled     INTEGER NOT NULL DEFAULT 1,
     last_seen   INTEGER,                   -- ms, last heartbeat
     ready       INTEGER NOT NULL DEFAULT 0,
@@ -100,6 +101,7 @@ const MIGRATIONS = [
   'ALTER TABLE printers ADD COLUMN id_rate INTEGER NOT NULL DEFAULT 0',
   'ALTER TABLE printers ADD COLUMN photo_rate INTEGER NOT NULL DEFAULT 0',
   'ALTER TABLE printers ADD COLUMN free INTEGER NOT NULL DEFAULT 0',
+  "ALTER TABLE printers ADD COLUMN paper_sizes TEXT NOT NULL DEFAULT 'a4'",
 ];
 
 let ready = null;
@@ -130,6 +132,7 @@ function statusOf(b) {
     appVersion: str(b.appVersion, 20), printerReachable: Boolean(b.printerReachable), ready: Boolean(b.ready),
     printer: str(b.printer, 100), state: Number(b.state) || 0, error: str(b.error, 300), stateMessage: str(b.stateMessage, 200),
     reasons: (Array.isArray(b.reasons) ? b.reasons : []).slice(0, 20).map((r) => str(r, 60)),
+    media: (Array.isArray(b.media) ? b.media : []).slice(0, 40).map((m) => str(m, 50)),
     markers: (Array.isArray(b.markers) ? b.markers : []).slice(0, 12).map((m) => ({
       name: str(m?.name, 40), color: str(m?.color, 30), type: str(m?.type, 30),
       level: Number.isFinite(Number(m?.level)) ? Math.trunc(Number(m.level)) : -2,
@@ -143,12 +146,12 @@ const printers = {
   get: (id) => one('SELECT * FROM printers WHERE id = ?', [id]),
 
   /** Returns the printer and its bridge key. The key is shown once and only its hash is kept. */
-  async create({ name, location = '', bwRate, colorRate, idRate = 0, photoRate = 0, hasColor = true, free = false }) {
+  async create({ name, location = '', bwRate, colorRate, idRate = 0, photoRate = 0, hasColor = true, free = false, paperSizes = 'a4' }) {
     const base = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 20) || 'printer';
     const id = `${base}-${crypto.randomBytes(2).toString('hex')}`;
     const key = crypto.randomBytes(24).toString('base64url');
-    await run(`INSERT INTO printers (id, name, location, key_hash, bw_rate, color_rate, id_rate, photo_rate, has_color, free, created_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [id, name, location, hashKey(key), bwRate, colorRate, idRate, photoRate, hasColor ? 1 : 0, free ? 1 : 0, now()]);
+    await run(`INSERT INTO printers (id, name, location, key_hash, bw_rate, color_rate, id_rate, photo_rate, has_color, free, paper_sizes, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [id, name, location, hashKey(key), bwRate, colorRate, idRate, photoRate, hasColor ? 1 : 0, free ? 1 : 0, paperSizes, now()]);
     return { printer: await printers.get(id), key };
   },
 
@@ -158,9 +161,12 @@ const printers = {
     return key;
   },
 
-  update: (id, { name, location, bwRate, colorRate, idRate = 0, photoRate = 0, hasColor, enabled, free = false }) =>
-    run('UPDATE printers SET name = ?, location = ?, bw_rate = ?, color_rate = ?, id_rate = ?, photo_rate = ?, has_color = ?, enabled = ?, free = ? WHERE id = ?',
-      [name, location, bwRate, colorRate, idRate, photoRate, hasColor ? 1 : 0, enabled ? 1 : 0, free ? 1 : 0, id]),
+  update: (id, { name, location, bwRate, colorRate, idRate = 0, photoRate = 0, hasColor, enabled, free = false, paperSizes = 'a4' }) =>
+    run('UPDATE printers SET name = ?, location = ?, bw_rate = ?, color_rate = ?, id_rate = ?, photo_rate = ?, has_color = ?, enabled = ?, free = ?, paper_sizes = ? WHERE id = ?',
+      [name, location, bwRate, colorRate, idRate, photoRate, hasColor ? 1 : 0, enabled ? 1 : 0, free ? 1 : 0, paperSizes, id]),
+
+  /** Paper size keys this printer offers, A4 first. */
+  sizes: (p) => String(p.paper_sizes || 'a4').split(',').map((x) => x.trim()).filter(Boolean),
 
   /** Price in paise for one printed sheet of this print type. */
   rate(p, mode, color) {

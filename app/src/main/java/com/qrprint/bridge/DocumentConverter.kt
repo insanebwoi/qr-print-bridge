@@ -16,11 +16,11 @@ data class PreparedDocument(val file: File, val format: String, val copies: Int)
  *  1. the PDF itself, if the printer reads PDF;
  *  2. PWG Raster (all Mopria printers must accept this), rendered on the phone;
  *  3. one JPEG per page, as a last resort.
- * Every page is scaled to fit A4, keeping its shape, and centred.
+ * Every page is scaled to fit the chosen paper, keeping its shape, and centred (turned if that fits better).
  */
 class DocumentConverter(private val workDir: File) {
 
-    fun prepare(pdf: File, printer: PrinterInfo, copies: Int, wantColor: Boolean): List<PreparedDocument> {
+    fun prepare(pdf: File, printer: PrinterInfo, copies: Int, wantColor: Boolean, paper: Paper = Paper.A4): List<PreparedDocument> {
         val color = wantColor && printer.colorModes.any { it == "color" || it.startsWith("auto") }
         val copiesFit = copies <= printer.maxCopies
         val formats = printer.formats
@@ -34,12 +34,12 @@ class DocumentConverter(private val workDir: File) {
                 val dpi = pickDpi(printer.rasterResolutions)
                 // If the printer can't do copies itself, repeat the pages inside the file.
                 val out = File(workDir, "${pdf.nameWithoutExtension}.pwg")
-                toPwgRaster(pdf, out, dpi, color, if (copiesFit) 1 else copies)
+                toPwgRaster(pdf, out, dpi, color, if (copiesFit) 1 else copies, paper)
                 listOf(PreparedDocument(out, "image/pwg-raster", if (copiesFit) copies else 1))
             }
 
             "image/jpeg" in formats ->
-                toJpegPages(pdf, 200).flatMap { page ->
+                toJpegPages(pdf, 200, paper).flatMap { page ->
                     if (copiesFit) listOf(PreparedDocument(page, "image/jpeg", copies))
                     else List(copies) { PreparedDocument(page, "image/jpeg", 1) }
                 }
@@ -62,18 +62,22 @@ class DocumentConverter(private val workDir: File) {
         return PdfRenderer(fd).use(block)
     }
 
-    /** Matrix that maps a PDF page (in points) to fit and centre on an A4 bitmap. */
+    /** Matrix that maps a PDF page (in points) to fit and centre on the sheet; landscape pages are turned. */
     private fun fitMatrix(pageW: Int, pageH: Int, outW: Int, outH: Int): Matrix {
         // PdfRenderer page sizes are in points (1/72 inch).
-        val scale = minOf(outW.toFloat() / pageW, outH.toFloat() / pageH)
+        val turn = (pageW > pageH) != (outW > outH) && pageW != pageH
+        val w = if (turn) pageH else pageW
+        val h = if (turn) pageW else pageH
+        val scale = minOf(outW.toFloat() / w, outH.toFloat() / h)
         return Matrix().apply {
-            setScale(scale, scale)
-            postTranslate((outW - pageW * scale) / 2f, (outH - pageH * scale) / 2f)
+            if (turn) { setRotate(90f); postTranslate(pageH.toFloat(), 0f) } // now w × h, upright on the sheet
+            postScale(scale, scale)
+            postTranslate((outW - w * scale) / 2f, (outH - h * scale) / 2f)
         }
     }
 
-    fun toPwgRaster(pdf: File, out: File, dpi: Int, color: Boolean, times: Int) {
-        val (w, h) = PwgRasterWriter.a4Pixels(dpi)
+    fun toPwgRaster(pdf: File, out: File, dpi: Int, color: Boolean, times: Int, paper: Paper = Paper.A4) {
+        val (w, h) = paper.pixels(dpi)
         val band = 128 // render 128 rows at a time so old phones don't run out of memory
         val bitmap = Bitmap.createBitmap(w, band, Bitmap.Config.ARGB_8888)
         val pixels = IntArray(w)
@@ -87,7 +91,7 @@ class DocumentConverter(private val workDir: File) {
                     repeat(times) {
                         for (p in 0 until renderer.pageCount) {
                             renderer.openPage(p).use { page ->
-                                writer.beginPage(w, h, dpi, color, total)
+                                writer.beginPage(w, h, dpi, color, total, paper.media)
                                 val base = fitMatrix(page.width, page.height, w, h)
                                 var top = 0
                                 while (top < h) {
@@ -122,8 +126,8 @@ class DocumentConverter(private val workDir: File) {
         }
     }
 
-    fun toJpegPages(pdf: File, dpi: Int): List<File> {
-        val (w, h) = PwgRasterWriter.a4Pixels(dpi)
+    fun toJpegPages(pdf: File, dpi: Int, paper: Paper = Paper.A4): List<File> {
+        val (w, h) = paper.pixels(dpi)
         val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         try {
             return openPdf(pdf) { renderer ->

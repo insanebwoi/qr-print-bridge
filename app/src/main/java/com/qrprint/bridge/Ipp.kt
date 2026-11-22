@@ -145,6 +145,7 @@ data class PrinterInfo(
     val rasterResolutions: List<String>,
     val maxCopies: Int,
     val markers: List<Marker> = emptyList(),
+    val media: List<String> = emptyList(),   // paper sizes it supports, e.g. iso_a4_210x297mm
     val stateMessage: String = "",
 ) {
     /** Reasons that mean a job would not print right now. */
@@ -171,7 +172,7 @@ class IppClient(host: String, port: Int = 631, path: String = "ipp/print") {
                 "document-format-supported", "print-color-mode-supported",
                 "pwg-raster-document-resolution-supported", "copies-supported",
                 "marker-names", "marker-colors", "marker-types", "marker-levels", "marker-low-levels",
-                "printer-state-message")
+                "printer-state-message", "media-supported")
             .bytes()
         val res = send(req, null)
         if (!res.ok) throw IppException("Printer refused the status request (0x%04x)".format(res.status))
@@ -186,6 +187,7 @@ class IppClient(host: String, port: Int = 631, path: String = "ipp/print") {
             maxCopies = when (copies) { is IntRange -> copies.last; is Int -> copies; else -> 1 },
             markers = markers(res),
             stateMessage = res.string("printer-state-message") ?: "",
+            media = res.strings("media-supported"),
         )
     }
 
@@ -208,7 +210,7 @@ class IppClient(host: String, port: Int = 631, path: String = "ipp/print") {
     }
 
     /** Sends one document; returns the printer's job id. */
-    fun printJob(document: File, format: String, jobName: String, copies: Int, color: Boolean): Int {
+    fun printJob(document: File, format: String, jobName: String, copies: Int, color: Boolean, media: String = Paper.A4.media): Int {
         val attrs = IppRequest(IppOp.PRINT_JOB, requestId++)
             .header(printerUri)
             .string(IppTag.NAME, "requesting-user-name", "qr-print-bridge")
@@ -217,7 +219,7 @@ class IppClient(host: String, port: Int = 631, path: String = "ipp/print") {
             .group(IppTag.JOB)
             .also { if (copies > 1) it.integer(IppTag.INTEGER, "copies", copies) }
             .string(IppTag.KEYWORD, "print-color-mode", if (color) "color" else "monochrome")
-            .string(IppTag.KEYWORD, "media", "iso_a4_210x297mm")
+            .string(IppTag.KEYWORD, "media", media)
             .bytes()
         val res = send(attrs, document)
         if (!res.ok) throw IppException("Printer rejected the job (0x%04x)".format(res.status))

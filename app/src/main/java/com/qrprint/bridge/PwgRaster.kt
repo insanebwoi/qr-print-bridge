@@ -22,10 +22,10 @@ class PwgRasterWriter(private val out: OutputStream) {
 
     fun start() { out.write("RaS2".toByteArray(Charsets.US_ASCII)) }
 
-    fun beginPage(widthPx: Int, heightPx: Int, dpi: Int, color: Boolean, totalPages: Int) {
+    fun beginPage(widthPx: Int, heightPx: Int, dpi: Int, color: Boolean, totalPages: Int, media: String = "iso_a4_210x297mm") {
         check(linesWritten == height) { "previous page has ${height - linesWritten} lines missing" }
         width = widthPx; height = heightPx; bpp = if (color) 3 else 1; linesWritten = 0
-        out.write(header(widthPx, heightPx, dpi, color, totalPages))
+        out.write(header(widthPx, heightPx, dpi, color, totalPages, media))
     }
 
     fun writeLine(line: ByteArray) {
@@ -83,7 +83,7 @@ class PwgRasterWriter(private val out: OutputStream) {
     companion object {
         const val HEADER_SIZE = 1796
 
-        fun header(w: Int, h: Int, dpi: Int, color: Boolean, totalPages: Int): ByteArray {
+        fun header(w: Int, h: Int, dpi: Int, color: Boolean, totalPages: Int, media: String = "iso_a4_210x297mm"): ByteArray {
             val b = ByteBuffer.allocate(HEADER_SIZE).order(ByteOrder.BIG_ENDIAN)
             fun str(offset: Int, s: String) { s.toByteArray(Charsets.US_ASCII).forEachIndexed { i, c -> b.put(offset + i, c) } }
             fun u32(offset: Int, v: Int) { b.putInt(offset, v) }
@@ -103,7 +103,7 @@ class PwgRasterWriter(private val out: OutputStream) {
             u32(452, totalPages)               // TotalPageCount
             u32(456, 1); u32(460, 1)           // Cross/Feed transform
             u32(484, 0)                        // PrintQuality: default
-            str(1732, "iso_a4_210x297mm")      // PageSizeName
+            str(1732, media.take(63))          // PageSizeName
             return b.array()
         }
 

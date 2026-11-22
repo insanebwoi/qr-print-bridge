@@ -12,8 +12,8 @@ android {
         // Android 6.0 and newer, so most old phones can run it.
         minSdk = 23
         targetSdk = 35
-        versionCode = 3
-        versionName = "0.3.0"
+        versionCode = 4
+        versionName = "0.4.0"
     }
 
     buildTypes {
@@ -33,5 +33,7 @@ android {
 
 dependencies {
     implementation("androidx.core:core-ktx:1.13.1")
+    // QR scanner for "Scan setup QR" (Google code scanner: no camera permission, works on Android 5+).
+    implementation("com.google.android.gms:play-services-code-scanner:16.1.0")
     testImplementation("junit:junit:4.13.2")
 }

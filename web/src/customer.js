@@ -39,6 +39,7 @@ function printerView(p) {
     alerts: JSON.parse(p.status_json || '{}').reasons || [],
     maxCopies: config.maxCopies,
     free: Boolean(p.free),
+    paperSizes: printers.sizes(p).filter((k) => pdf.PAPERS[k]).map((k) => ({ key: k, label: pdf.PAPERS[k].label, factor: pdf.PAPERS[k].factor })),
   };
 }
 
@@ -219,19 +220,26 @@ router.post('/api/jobs/:id/quote', express.json(), async (req, res) => {
   if (!(copies >= 1 && copies <= config.maxCopies)) return res.status(400).json({ error: `Copies must be 1 to ${config.maxCopies}.` });
   const color = Boolean(req.body.color) && Boolean(p.has_color);
   const mode = MODES.includes(req.body.mode) ? req.body.mode : 'document';
+  const sizes = printers.sizes(p);
+  const paper = req.body.paper || sizes[0] || 'a4';
+  if (!sizes.includes(paper) || !pdf.PAPERS[paper]) return res.status(400).json({ error: 'This paper size is not available on this printer.' });
   // Only the options that matter for this print type are kept.
   const options = {
     small: { perSheet: Number(req.body.perSheet) || 4 },
     idcard: { cardsPerSheet: Number(req.body.cardsPerSheet) || 1, turns: req.body.turns },
     photo: { photoSize: req.body.photoSize === 'stamp' ? 'stamp' : 'passport', photoCount: Number(req.body.photoCount) || 8, turns: req.body.turns },
-    document: {},
+    document: {
+      fit: pdf.FITS.includes(req.body.fit) ? req.body.fit : 'fit',
+      orient: pdf.ORIENTS.includes(req.body.orient) ? req.body.orient : 'auto',
+    },
   }[mode];
+  options.paper = paper;
   try {
     const source = await storage.get(j.id, 'source.pdf');
     if (!source) return res.status(410).json({ error: 'This upload has expired. Please upload again.' });
     const out = await pdf.layout(source, j.source_pages, { mode, pages: req.body.pages, ...options });
     await storage.put(j.id, 'print.pdf', out.bytes);
-    const amount = p.free ? 0 : out.sheets * copies * printers.rate(p, mode, color);
+    const amount = p.free ? 0 : out.sheets * copies * printers.rate(p, mode, color) * out.paper.factor;
     await jobs.set(j.id, {
       state: 'quoted', mode, options_json: JSON.stringify(options), pages_spec: String(req.body.pages || 'all').slice(0, 100),
       print_pages: out.sheets, copies, color: color ? 1 : 0, amount, quote_amount: amount, pay_method: '',

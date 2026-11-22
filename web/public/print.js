@@ -41,6 +41,7 @@
     $('rates').textContent = printer.free ? 'Free printing · no payment needed' : `B&W ${rupees(printer.bwRate)}/page` + (printer.hasColor ? ` · Colour ${rupees(printer.colorRate)}/page` : '')
       + ` · ID card ${rupees(printer.hasColor ? printer.idColorRate : printer.idRate)} · Photos ${rupees(printer.photoRate)}/sheet`;
     if (!printer.hasColor) $('colorField').hidden = true;
+    renderPapers();
     if (!printer.ready && $('stepStatus').hidden) {
       alertBox(printer.online
         ? 'The printer needs attention (paper or ink). You can upload, but payment opens once it is ready.'
@@ -158,7 +159,12 @@
   const findDriveLink = (text) => (String(text || '').match(/https:\/\/(?:drive|docs)\.google\.com\/\S+/) || [])[0];
 
   // ── Step 2: print type, options, live preview ──
-  const opts = { mode: 'document', perSheet: 4, cardsPerSheet: 1, photoSize: 'passport', photoCount: 8, turns: [0, 0] };
+  const opts = { mode: 'document', perSheet: 4, cardsPerSheet: 1, photoSize: 'passport', photoCount: 8, turns: [0, 0], paper: 'a4', fit: 'fit', orient: 'auto' };
+  const FIT_HINTS = {
+    fit: '',
+    fill: 'The page is enlarged to cover the whole sheet; anything that sticks out at the edges is cut off.',
+    actual: 'Printed at its real size (100 %). Big pages are cropped, small ones get white space around them.',
+  };
   const PHOTO_COUNTS = { passport: [4, 8, 12, 16, 25], stamp: [16, 32, 48, 80] };
   const HINTS = {
     document: '',
@@ -177,6 +183,17 @@
     document.querySelectorAll('[data-color]').forEach((x) => x.classList.toggle('on', (x.dataset.color === '1') === color));
   }
 
+  /** Paper size chips, only when the printer offers more than one size. */
+  function renderPapers() {
+    const list = printer?.paperSizes || [];
+    if (!list.some((x) => x.key === opts.paper)) opts.paper = list[0]?.key || 'a4';
+    $('paperField').hidden = list.length < 2;
+    const sig = list.map((x) => x.key).join();
+    if ($('paperChips').dataset.sig === sig) return; // unchanged: keep the customer's choice
+    $('paperChips').dataset.sig = sig;
+    $('paperChips').innerHTML = list.map((x) => `<button type="button" data-v="${x.key}" class="${x.key === opts.paper ? 'on' : ''}">${x.label}${!printer.free && x.factor > 1 ? ` · ${x.factor}× price` : ''}</button>`).join('');
+  }
+
   function renderPhotoCounts() {
     const list = PHOTO_COUNTS[opts.photoSize];
     if (!list.includes(opts.photoCount)) opts.photoCount = opts.photoSize === 'stamp' ? 32 : 8;
@@ -186,7 +203,8 @@
   function renderMode() {
     const m = opts.mode;
     setOn('[data-mode]', document.querySelector(`[data-mode="${m}"]`));
-    $('modeHint').textContent = HINTS[m];
+    $('modeHint').textContent = HINTS[m] || (m === 'document' ? FIT_HINTS[opts.fit] : '');
+    $('fitField').hidden = m !== 'document';
     $('smallField').hidden = m !== 'small';
     $('idField').hidden = m !== 'idcard';
     $('photoField').hidden = m !== 'photo';
@@ -209,9 +227,10 @@
   document.querySelectorAll('.chips').forEach((g) => g.addEventListener('click', (e) => {
     const b = e.target.closest('button'); if (!b) return;
     const key = g.dataset.group;
-    opts[key] = key === 'photoSize' ? b.dataset.v : Number(b.dataset.v);
+    opts[key] = /^\d+$/.test(b.dataset.v) ? Number(b.dataset.v) : b.dataset.v;
     g.querySelectorAll('button').forEach((x) => x.classList.toggle('on', x === b));
     if (key === 'photoSize') renderPhotoCounts();
+    if (key === 'fit') renderMode();
     requestQuote();
   }));
 
@@ -236,7 +255,7 @@
 
   function quoteBody() {
     return { mode: opts.mode, pages: pagesValue(), copies, color, perSheet: opts.perSheet, cardsPerSheet: opts.cardsPerSheet,
-      photoSize: opts.photoSize, photoCount: opts.photoCount, turns: opts.turns };
+      photoSize: opts.photoSize, photoCount: opts.photoCount, turns: opts.turns, paper: opts.paper, fit: opts.fit, orient: opts.orient };
   }
 
   /** Asks the server to lay out the sheet and price it; runs shortly after the last change. */
@@ -443,7 +462,8 @@
     $('stTitle').textContent = title;
     $('stText').textContent = text + (job.message && kind === 'bad' ? ` (${job.message})` : '');
     const TYPE = { document: '', small: 'Small print · ', idcard: 'ID card · ', photo: 'Photos · ' }[job.mode] || '';
-    $('stMeta').textContent = `Order ${job.id} · ${TYPE}${job.sheets} sheet${job.sheets > 1 ? 's' : ''} × ${job.copies} · ${job.color ? 'Colour' : 'B&W'} · ${job.payMethod === 'free' ? 'Free' : rupees(job.amount)}`;
+    const paper = (job.options?.paper && job.options.paper !== 'a4') ? `${job.options.paper.toUpperCase()} · ` : '';
+    $('stMeta').textContent = `Order ${job.id} · ${TYPE}${paper}${job.sheets} sheet${job.sheets > 1 ? 's' : ''} × ${job.copies} · ${job.color ? 'Colour' : 'B&W'} · ${job.payMethod === 'free' ? 'Free' : rupees(job.amount)}`;
     const owed = job.state === 'refund_owed';
     $('refundForm').hidden = !owed || job.refundRequested;
     if (owed && job.refundRequested) $('stText').textContent = 'Thanks. Your refund will be sent to your UPI ID soon. Keep this order number.';

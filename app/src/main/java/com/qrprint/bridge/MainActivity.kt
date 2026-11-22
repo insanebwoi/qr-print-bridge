@@ -22,6 +22,9 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import com.google.mlkit.vision.barcode.common.Barcode
+import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
+import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -55,6 +58,63 @@ class MainActivity : Activity() {
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
         }
+        applySetup(intent?.dataString, fromLink = true)
+    }
+
+    // Opened from the setup QR by the phone's own camera app (qrprintbridge://setup?...).
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        applySetup(intent.dataString, fromLink = true)
+    }
+
+    // ── Setup by QR: admin shows a QR with server URL, printer ID and key ──
+    private fun scanSetupQr() {
+        val options = GmsBarcodeScannerOptions.Builder().setBarcodeFormats(Barcode.FORMAT_QR_CODE).build()
+        runCatching {
+            GmsBarcodeScanning.getClient(this, options).startScan()
+                .addOnSuccessListener { applySetup(it.rawValue, fromLink = false) }
+                .addOnFailureListener { e ->
+                    // Phones without Google Play services: paste the code instead.
+                    BridgeStatus.log("QR scanner not available: ${e.message}")
+                    pasteSetupCode()
+                }
+        }.onFailure { pasteSetupCode() }
+    }
+
+    private fun pasteSetupCode() {
+        val input = EditText(this).apply { hint = "qrprintbridge://setup?…"; isSingleLine = false }
+        AlertDialog.Builder(this)
+            .setTitle("Paste setup code")
+            .setMessage("The QR scanner isn't available on this phone. In admin, long-press the setup QR link or copy the three values by hand.")
+            .setView(input)
+            .setPositiveButton("Use") { _, _ -> applySetup(input.text.toString(), fromLink = false) }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun applySetup(text: String?, fromLink: Boolean) {
+        if (text.isNullOrBlank()) return
+        val code = SetupCode.parse(text)
+        if (code == null) {
+            if (!fromLink) Toast.makeText(this, "That isn't a Print Bridge setup QR. Open admin → Phone setup QR.", Toast.LENGTH_LONG).show()
+            return
+        }
+        val apply = {
+            serverUrl.setText(code.server); printerId.setText(code.printerId); bridgeKey.setText(code.key)
+            save()
+            BridgeStatus.log("Setup loaded from QR: ${code.printerId} on ${code.server}")
+            Toast.makeText(this, "Server set up ✓ Now find the printer and press Start bridge.", Toast.LENGTH_LONG).show()
+            render()
+        }
+        val changing = settings.printerId.isNotBlank() && settings.printerId != code.printerId
+        if (changing) {
+            AlertDialog.Builder(this)
+                .setTitle("Switch printer?")
+                .setMessage("This phone is set up for ${settings.printerId}. Use ${code.printerId} instead?")
+                .setPositiveButton("Switch") { _, _ -> apply() }
+                .setNegativeButton("Cancel", null)
+                .show()
+        } else apply()
     }
 
     override fun onResume() { super.onResume(); BridgeStatus.listen(refresh); render() }
@@ -85,6 +145,7 @@ class MainActivity : Activity() {
         button("Print test page (QR poster)") { testPrint() }
 
         title("2. Server")
+        button("Scan setup QR (from admin)") { scanSetupQr() }
         serverUrl = field("Server URL, e.g. https://yourapp.in", settings.serverUrl, InputType.TYPE_TEXT_VARIATION_URI)
         printerId = field("Printer ID", settings.printerId)
         bridgeKey = field("Bridge key", settings.bridgeKey, InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD)

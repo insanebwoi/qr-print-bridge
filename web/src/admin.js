@@ -2,6 +2,7 @@ const crypto = require('crypto');
 const express = require('express');
 const QRCode = require('qrcode');
 const { posterPdf } = require('./poster');
+const { PAPERS } = require('./pdf');
 const config = require('./config');
 const { printers, jobs, upiEvents, meta } = require('./db');
 const { failAndRefund, log, testModeUntil, setTestMode } = require('./lifecycle');
@@ -54,7 +55,7 @@ button.gray,.btn.gray{background:#e2e8f0;color:var(--ink)}.grid{display:flex;fle
 code,.key{font-family:ui-monospace,Menlo,monospace;background:#eef2ff;padding:2px 6px;border-radius:6px;word-break:break-all}
 .notice{background:#fef3c7;border-radius:10px;padding:12px 14px;margin:14px 0}.notice.test{background:#fee2e2;color:#991b1b}
 .tag{background:#fee2e2;color:#991b1b;font-size:11px;font-weight:800;padding:2px 6px;border-radius:6px}.tag.free{background:#dcfce7;color:#166534}
-.small{font-size:12.5px}.inks{margin-top:8px;display:grid;gap:4px;min-width:200px}.ink{display:grid;grid-template-columns:62px 1fr 38px;gap:6px;align-items:center;font-size:12.5px}
+.small{font-size:12.5px}.papers{display:flex;flex-wrap:wrap;gap:4px 10px;color:var(--ink);font-size:13px;max-width:260px}.inks{margin-top:8px;display:grid;gap:4px;min-width:200px}.ink{display:grid;grid-template-columns:62px 1fr 38px;gap:6px;align-items:center;font-size:12.5px}
 .ink-n{overflow:hidden;text-overflow:ellipsis;color:var(--muted)}.ink-bar{height:9px;background:#e2e8f0;border-radius:5px;overflow:hidden}.ink-bar i{display:block;height:100%}
 .ink.low .ink-v,.ink.low .ink-n{color:var(--bad);font-weight:700}.counter{margin-top:6px;font-size:13px}button.mini{padding:3px 8px;font-size:12px}
 </style></head><body><div class="wrap">${body}</div></body></html>`;
@@ -81,6 +82,20 @@ function inkHtml(st) {
       <span class="ink-bar"><i style="width:${pct}%;background:${inkColor(m)}"></i></span><span class="ink-v">${label}</span></div>`;
   }).join('')}</div>`;
 }
+
+/** Paper size tick boxes. Sizes the printer itself reports are marked with a dot. */
+function paperBoxes(p, st) {
+  const have = new Set(printers.sizes(p));
+  const reported = (st.media || []).join(' ');
+  return `<label>Paper sizes<span class="papers">${Object.entries(PAPERS).map(([k, v]) => {
+    const supports = reported.includes(v.media.split('_').pop());
+    return `<span><input type="checkbox" name="paper" value="${k}"${have.has(k) ? ' checked' : ''}> ${v.label}${v.factor > 1 ? ` (×${v.factor})` : ''}${supports ? ' <b title="This printer reports this size">•</b>' : ''}</span>`;
+  }).join('')}</span></label>`;
+}
+const paperSizesFrom = (body) => {
+  const list = [].concat(body.paper || []).filter((k) => PAPERS[k]);
+  return (list.length ? [...new Set(list)] : ['a4']).sort((a, b) => (a === 'a4' ? -1 : b === 'a4' ? 1 : 0)).join(',');
+};
 
 const STATE_CLASS = { done: 'ok', failed: 'bad', refunded: 'bad', refund_failed: 'bad', refund_owed: 'bad', stuck: 'bad' };
 
@@ -166,11 +181,12 @@ router.get('/admin', async (req, res) => {
         <label title="0 = same as a normal page">ID card ₹/sheet<input name="idRate" size="4" value="${p.id_rate / 100}"></label>
         <label title="0 = same as a normal page">Photos ₹/sheet<input name="photoRate" size="4" value="${p.photo_rate / 100}"></label>
         <label>Colour<select name="hasColor"><option value="1"${p.has_color ? ' selected' : ''}>Yes</option><option value="0"${p.has_color ? '' : ' selected'}>No</option></select></label>
+        ${paperBoxes(p, st)}
         <label title="Free = kiosk mode, customers print without paying">Payment<select name="free"><option value="0"${p.free ? '' : ' selected'}>Paid</option><option value="1"${p.free ? ' selected' : ''}>Free (kiosk)</option></select></label>
         <label>Active<select name="enabled"><option value="1"${p.enabled ? ' selected' : ''}>Yes</option><option value="0"${p.enabled ? '' : ' selected'}>No</option></select></label>
         <button>Save</button></form></td>
       <td><a class="btn gray" href="/admin/printers/${esc(p.id)}/poster" target="_blank">QR poster</a> <a class="btn gray" href="/admin/printers/${esc(p.id)}/poster.pdf" target="_blank">PDF</a>
-        <form method="post" action="/admin/printers/${esc(p.id)}/reset-key" class="inline" onsubmit="return confirm('The phone will stop working until you type the new key into it. Continue?')"><button class="gray">New key</button></form></td>
+        <form method="post" action="/admin/printers/${esc(p.id)}/reset-key" class="inline" onsubmit="return confirm('This makes a new key and setup QR. The phone stops working until you scan the new QR in the app. Continue?')"><button class="gray">Phone setup QR</button></form></td>
     </tr>`;
   }).join('');
 
@@ -215,6 +231,7 @@ router.get('/admin', async (req, res) => {
       <label>ID card ₹/sheet<input name="idRate" size="4" value="20"></label>
       <label>Photos ₹/sheet<input name="photoRate" size="4" value="30"></label>
       <label>Colour<select name="hasColor"><option value="1">Yes</option><option value="0">No</option></select></label>
+      ${paperBoxes({ paper_sizes: 'a4' }, {})}
       <label title="Free = kiosk mode, customers print without paying">Payment<select name="free"><option value="0">Paid</option><option value="1">Free (kiosk)</option></select></label>
       <button>Add printer</button>
     </form>
@@ -224,10 +241,26 @@ router.get('/admin', async (req, res) => {
   `));
 });
 
-function keyPage(p, key, isNew) {
+/** What the bridge app's "Scan setup QR" button reads: server, printer ID and key in one code. */
+const setupLink = (p, key) => `qrprintbridge://setup?${new URLSearchParams({ v: '1', server: config.publicUrl, id: p.id, key })}`;
+
+async function keyPage(p, key, isNew) {
+  const qr = await QRCode.toString(setupLink(p, key), { type: 'svg', margin: 2, errorCorrectionLevel: 'M' });
   return page('Bridge key', `
     <h1>${isNew ? 'Printer added' : 'New key created'}</h1>
-    <div class="notice"><b>Copy the key now.</b> It is shown only once. Type these three values into the Print Bridge app on the phone next to this printer.</div>
+    <div class="notice"><b>Set up the phone now.</b> This key is shown only once. Anyone with this QR or key can act as this printer, so don't share a screenshot of it.</div>
+    <div class="card" style="display:flex;flex-wrap:wrap;gap:20px;align-items:center">
+      <div style="width:260px;max-width:100%;background:#fff">${qr}</div>
+      <div style="flex:1;min-width:220px">
+        <b style="font-size:17px">Scan with the Print Bridge app</b>
+        <ol style="margin:8px 0 0;padding-left:20px;line-height:1.7">
+          <li>Open <b>Print Bridge</b> on the phone next to the printer.</li>
+          <li>Tap <b>Scan setup QR</b> and point the camera here.</li>
+          <li>Server, printer ID and key fill in by themselves. Then find the printer and press <b>Start bridge</b>.</li>
+        </ol>
+      </div>
+    </div>
+    <p class="muted">Or type these into the app by hand:</p>
     <div class="card">
       <p>Server URL<br><span class="key">${esc(config.publicUrl)}</span></p>
       <p>Printer ID<br><span class="key">${esc(p.id)}</span></p>
@@ -243,10 +276,10 @@ router.post('/admin/printers', async (req, res) => {
     name, location: String(req.body.location || '').trim().slice(0, 100),
     bwRate: toPaise(req.body.bw), colorRate: toPaise(req.body.color),
     idRate: toPaise(req.body.idRate), photoRate: toPaise(req.body.photoRate), hasColor: req.body.hasColor === '1',
-    free: req.body.free === '1',
+    free: req.body.free === '1', paperSizes: paperSizesFrom(req.body),
   });
   log(`printer added ${printer.id}`);
-  res.send(keyPage(printer, key, true));
+  res.send(await keyPage(printer, key, true));
 });
 
 router.post('/admin/printers/:id', async (req, res) => {
@@ -256,7 +289,7 @@ router.post('/admin/printers/:id', async (req, res) => {
     name: String(req.body.name || p.name).slice(0, 60), location: String(req.body.location ?? p.location).slice(0, 100),
     bwRate: toPaise(req.body.bw), colorRate: toPaise(req.body.color),
     idRate: toPaise(req.body.idRate), photoRate: toPaise(req.body.photoRate),
-    hasColor: req.body.hasColor === '1', enabled: req.body.enabled === '1', free: req.body.free === '1',
+    hasColor: req.body.hasColor === '1', enabled: req.body.enabled === '1', free: req.body.free === '1', paperSizes: paperSizesFrom(req.body),
   });
   res.redirect('/admin');
 });
@@ -264,7 +297,7 @@ router.post('/admin/printers/:id', async (req, res) => {
 router.post('/admin/printers/:id/reset-key', async (req, res) => {
   const p = await printers.get(String(req.params.id));
   if (!p) return res.status(404).send('Not found');
-  res.send(keyPage(p, await printers.resetKey(p.id), false));
+  res.send(await keyPage(p, await printers.resetKey(p.id), false));
 });
 
 router.get('/admin/printers/:id/qr.png', async (req, res) => {

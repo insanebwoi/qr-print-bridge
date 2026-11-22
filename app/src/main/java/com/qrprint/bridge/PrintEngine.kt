@@ -9,19 +9,24 @@ import java.io.File
 class PrintEngine(private val settings: Settings, private val workDir: File) {
 
     /** Throws with a readable message if anything goes wrong. */
-    fun print(pdf: File, jobName: String, copies: Int, color: Boolean, log: (String) -> Unit) {
+    fun print(pdf: File, jobName: String, copies: Int, color: Boolean, paper: Paper = Paper.A4, log: (String) -> Unit) {
         val ipp = settings.ippClient()
         val info = ipp.getPrinterInfo()
         if (!info.ready) {
             throw IppException("Printer not ready: ${info.blockingReasons.ifEmpty { listOf("stopped") }.joinToString()}")
         }
         log("Printer: ${info.name}, formats: ${info.formats.joinToString()}")
+        // Some printers list their sizes with extra words (e.g. _borderless); compare the size part only.
+        val sizeKey = paper.media.substringAfterLast('_')
+        if (info.media.isNotEmpty() && info.media.none { it.endsWith(sizeKey) || it.contains("_$sizeKey") }) {
+            throw IppException("This printer has no ${paper.label} paper size (it supports ${info.media.take(8).joinToString()})")
+        }
 
-        val docs = DocumentConverter(workDir).prepare(pdf, info, copies, color)
+        val docs = DocumentConverter(workDir).prepare(pdf, info, copies, color, paper)
         try {
             docs.forEachIndexed { i, doc ->
                 log("Sending ${i + 1}/${docs.size} as ${doc.format} (${doc.file.length() / 1024} KB)")
-                val jobId = ipp.printJob(doc.file, doc.format, jobName, doc.copies, color)
+                val jobId = ipp.printJob(doc.file, doc.format, jobName, doc.copies, color, paper.media)
                 waitForJob(ipp, jobId, log)
             }
         } finally {

@@ -92,12 +92,12 @@ class BridgeService : Service() {
 
     private fun handle(job: ServerJob, server: ServerClient, engine: PrintEngine, work: File) {
         val pdf = File(work, "job-${job.id.filter { it.isLetterOrDigit() }}.pdf")
-        BridgeStatus.log("Job ${job.id}: ${job.copies} cop${if (job.copies == 1) "y" else "ies"}, ${if (job.color) "colour" else "B&W"}")
+        BridgeStatus.log("Job ${job.id}: ${job.copies} cop${if (job.copies == 1) "y" else "ies"}, ${if (job.color) "colour" else "B&W"}, ${job.paper.label}")
         try {
             status("Printing job ${job.id}")
             runCatching { server.reportJob(job.id, "printing") }
             server.download(job, pdf)
-            engine.print(pdf, job.name, job.copies, job.color) { BridgeStatus.log(it) }
+            engine.print(pdf, job.name, job.copies, job.color, job.paper) { BridgeStatus.log(it) }
             reportWithRetry(server, job.id, "done", "")
             BridgeStatus.log("Job ${job.id} printed")
         } catch (e: InterruptedException) {

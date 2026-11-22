@@ -181,3 +181,56 @@ test('bridge test page is this printer\'s QR poster as a PDF', async () => {
   const a = await fetch(`${base}/admin/printers/${printer.id}/poster.pdf`, { headers: auth });
   assert.equal(a.headers.get('content-type'), 'application/pdf');
 });
+
+test('paper sizes and fit: A3 sheets cost 2×, fill/actual sizes, phone is told the paper', async () => {
+  const { printer: p3, key: k3 } = await printers.create({ name: 'A3 shop', bwRate: 200, colorRate: 1000, paperSizes: 'a4,a3' });
+  const hb = (body) => fetch(`${base}/api/bridge/heartbeat`, { method: 'POST', body: JSON.stringify(body),
+    headers: { Authorization: `Bearer ${k3}`, 'X-Printer-Id': p3.id, 'Content-Type': 'application/json' } });
+  await hb({ printerReachable: true, ready: true });
+  const info = await (await fetch(`${base}/api/printers/${p3.id}`)).json();
+  assert.deepEqual(info.paperSizes.map((x) => x.key), ['a4', 'a3']);
+
+  // A landscape photo-sized page (like a phone screenshot turned sideways).
+  const d = await PDFDocument.create(); d.addPage([800, 400]); d.addPage([595.28, 841.89]);
+  const fd = new FormData();
+  fd.append('files', new Blob([Buffer.from(await d.save())], { type: 'application/pdf' }), 'x.pdf');
+  const job = (await (await fetch(`${base}/api/printers/${p3.id}/jobs`, { method: 'POST', body: fd })).json()).job;
+  const quote = async (body) => {
+    const r = await fetch(`${base}/api/jobs/${job.id}/quote`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ pages: 'all', copies: 1, ...body }) });
+    return { status: r.status, body: await r.json() };
+  };
+  const sizes = async () => {
+    const doc = await PDFDocument.load(Buffer.from(await (await fetch(`${base}/api/jobs/${job.id}/preview.pdf`)).arrayBuffer()));
+    return doc.getPages().map((pg) => pg.getSize()).map(({ width, height }) => [Math.round(width), Math.round(height)]);
+  };
+
+  let q = await quote({ paper: 'a4', fit: 'fit' });
+  assert.equal(q.body.job.amount, 2 * 200);
+  assert.deepEqual(await sizes(), [[842, 595], [595, 842]]);    // auto: landscape sheet for the wide page
+
+  q = await quote({ paper: 'a3', fit: 'fill', orient: 'portrait' });
+  assert.equal(q.body.job.amount, 2 * 200 * 2);                   // A3 = 2× price
+  assert.deepEqual(await sizes(), [[842, 1191], [842, 1191]]);    // portrait A3 forced
+  assert.equal(q.body.job.options.fit, 'fill');
+
+  q = await quote({ paper: 'a3', fit: 'actual' });
+  assert.deepEqual(await sizes(), [[1191, 842], [842, 1191]]);
+
+  q = await quote({ paper: 'legal' });
+  assert.equal(q.status, 400);
+  assert.match(q.body.error, /not available/);
+
+  // Paid → the phone gets the A3 paper name with the job.
+  await quote({ paper: 'a3' });
+  await jobs.set(job.id, { state: 'paid', pay_method: 'test', payment_id: 'test_1', paid_at: Date.now() });
+  const handed = await (await fetch(`${base}/api/bridge/next`, { headers: { Authorization: `Bearer ${k3}`, 'X-Printer-Id': p3.id } })).json();
+  assert.equal(handed.media, 'iso_a3_297x420mm');
+
+  // Small print and passport photos on A3 too.
+  const pdfMod = require('../src/pdf');
+  const src = Buffer.from(await d.save());
+  const small = await pdfMod.layout(src, 2, { mode: 'small', pages: 'all', perSheet: 2, paper: 'a3' });
+  const sd = await PDFDocument.load(small.bytes);
+  assert.equal(Math.round(sd.getPage(0).getWidth()), 1191);
+  await assert.rejects(pdfMod.layout(src, 2, { mode: 'photo', pages: '1', photoSize: 'passport', photoCount: 25, paper: 'a5' }), /fit on one A5/);
+});

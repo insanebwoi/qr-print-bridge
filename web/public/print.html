@@ -93,6 +93,22 @@
       <input class="input" id="pagesInput" placeholder="e.g. 1-3, 5" hidden autocomplete="off">
     </div>
 
+    <div class="field" id="paperField" hidden>
+      <div class="label">Paper size</div>
+      <div class="chips" data-group="paper" id="paperChips"></div>
+    </div>
+
+    <div class="field" id="fitField">
+      <div class="label">Fit on the sheet</div>
+      <div class="chips" data-group="fit">
+        <button type="button" class="on" data-v="fit">Fit to page</button><button type="button" data-v="fill">Fill page (crop edges)</button><button type="button" data-v="actual">Actual size</button>
+      </div>
+      <div class="label" style="margin-top:12px">Orientation</div>
+      <div class="chips" data-group="orient">
+        <button type="button" class="on" data-v="auto">Auto</button><button type="button" data-v="portrait">Portrait</button><button type="button" data-v="landscape">Landscape</button>
+      </div>
+    </div>
+
     <div class="field" id="smallField" hidden>
       <div class="label">Pages on one sheet</div>
       <div class="chips" data-group="perSheet">
