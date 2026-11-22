@@ -80,6 +80,17 @@ class ServerClient(private val settings: Settings) {
         }
     }
 
+    /** The test page: this printer's QR poster as a PDF, made by the server. */
+    fun downloadTestPage(into: File) {
+        val conn = open("/api/bridge/test-page.pdf", "GET", 30_000)
+        try {
+            if (conn.responseCode != 200) throw ServerException("Test page download failed (${conn.responseCode})")
+            conn.inputStream.use { input -> into.outputStream().use { input.copyTo(it) } }
+        } finally {
+            conn.disconnect()
+        }
+    }
+
     /** state: printing | done | failed */
     fun reportJob(jobId: String, state: String, message: String = "") =
         postJson("/api/bridge/jobs/$jobId/status", JSONObject().put("state", state).put("message", message))
@@ -125,6 +136,6 @@ class ServerClient(private val settings: Settings) {
     }
 }
 
-object BuildConfigVersion { const val NAME = "0.2.0" }
+object BuildConfigVersion { const val NAME = "0.3.0" }
 
 class ServerException(message: String) : Exception(message)

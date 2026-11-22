@@ -168,3 +168,16 @@ test('ink levels from the bridge show in admin, and refill counters reset', asyn
   assert.match(html, /Pages since paper refill: <b>0<\/b>/);
   assert.match(html, /Pages since ink refill: <b>[1-9]/);
 });
+
+test('bridge test page is this printer\'s QR poster as a PDF', async () => {
+  assert.equal((await fetch(`${base}/api/bridge/test-page.pdf`)).status, 401);
+  const r = await bridge('/api/bridge/test-page.pdf');
+  assert.equal(r.status, 200);
+  assert.equal(r.headers.get('content-type'), 'application/pdf');
+  const doc = await PDFDocument.load(Buffer.from(await r.arrayBuffer()));
+  assert.equal(doc.getPageCount(), 1);
+  assert.ok(Math.abs(doc.getPage(0).getWidth() - 595.28) < 1, 'A4');
+  const auth = { Authorization: 'Basic ' + Buffer.from('a:secret').toString('base64') };
+  const a = await fetch(`${base}/admin/printers/${printer.id}/poster.pdf`, { headers: auth });
+  assert.equal(a.headers.get('content-type'), 'application/pdf');
+});

@@ -82,7 +82,7 @@ class MainActivity : Activity() {
         printerPath = field("Path", settings.printerPath)
         button("Find printer on Wi-Fi") { findPrinter() }
         button("Check printer") { checkPrinter() }
-        button("Print test page") { testPrint() }
+        button("Print test page (QR poster)") { testPrint() }
 
         title("2. Server")
         serverUrl = field("Server URL, e.g. https://yourapp.in", settings.serverUrl, InputType.TYPE_TEXT_VARIATION_URI)
@@ -189,13 +189,20 @@ class MainActivity : Activity() {
     private fun testPrint() = background("Test print") {
         val dir = File(cacheDir, "test").apply { mkdirs() }
         val pdf = File(dir, "test-page.pdf")
-        writeTestPage(pdf)
+        // Best test: print this printer's own QR poster from the server. That checks the server,
+        // the key and the printer together, and the page is the poster to stick next to the printer.
+        val poster = try {
+            ServerClient(settings).downloadTestPage(pdf); true
+        } catch (e: Exception) {
+            BridgeStatus.log("Server poster not available (${e.message}), printing a plain test page")
+            writeTestPage(pdf); false
+        }
         try {
-            PrintEngine(settings, dir).print(pdf, "Bridge test page", 1, false) { BridgeStatus.log(it) }
+            PrintEngine(settings, dir).print(pdf, if (poster) "QR poster" else "Bridge test page", 1, false) { BridgeStatus.log(it) }
         } finally {
             pdf.delete()
         }
-        "Test page printed — no tap was needed"
+        if (poster) "QR poster printed — stick it next to the printer" else "Test page printed (server not reached, so no QR poster)"
     }
 
     /** A one-page A4 PDF made on the phone, so the printer can be tested without any server. */

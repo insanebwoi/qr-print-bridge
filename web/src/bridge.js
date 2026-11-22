@@ -4,6 +4,7 @@ const { printers, jobs } = require('./db');
 const storage = require('./storage');
 const { markPaid, failAndRefund, deleteFiles, maybeSweep, log } = require('./lifecycle');
 const upi = require('./upi');
+const { posterPdf } = require('./poster');
 
 /** The API the Android bridge app calls. See ../API.md. */
 const router = express.Router();
@@ -31,6 +32,15 @@ async function takeJob(printerId) {
   log(`job ${j.id} sent to ${printerId}`);
   return { id: j.id, fileUrl: `/api/bridge/jobs/${j.id}/file`, copies: j.copies, color: Boolean(j.color), name: `Order ${j.id}` };
 }
+
+// Test page: this printer's QR poster, so a good test print is also the poster to stick up.
+router.get('/api/bridge/test-page.pdf', wrap(async (req, res) => {
+  const p = await printers.get(req.printer.id);
+  const when = new Date().toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', dateStyle: 'medium', timeStyle: 'short' });
+  const pdf = await posterPdf(p, { testInfo: `Test print OK  ·  ${p.id}  ·  ${when}` });
+  log(`test page for ${p.id}`);
+  res.set('Cache-Control', 'no-store').type('application/pdf').send(pdf);
+}));
 
 // Waits a few seconds for a paid job by checking the database, so it works across server instances.
 router.get('/api/bridge/next', wrap(async (req, res) => {

@@ -1,6 +1,7 @@
 const crypto = require('crypto');
 const express = require('express');
 const QRCode = require('qrcode');
+const { posterPdf } = require('./poster');
 const config = require('./config');
 const { printers, jobs, upiEvents, meta } = require('./db');
 const { failAndRefund, log, testModeUntil, setTestMode } = require('./lifecycle');
@@ -168,7 +169,7 @@ router.get('/admin', async (req, res) => {
         <label title="Free = kiosk mode, customers print without paying">Payment<select name="free"><option value="0"${p.free ? '' : ' selected'}>Paid</option><option value="1"${p.free ? ' selected' : ''}>Free (kiosk)</option></select></label>
         <label>Active<select name="enabled"><option value="1"${p.enabled ? ' selected' : ''}>Yes</option><option value="0"${p.enabled ? '' : ' selected'}>No</option></select></label>
         <button>Save</button></form></td>
-      <td><a class="btn gray" href="/admin/printers/${esc(p.id)}/poster" target="_blank">QR poster</a>
+      <td><a class="btn gray" href="/admin/printers/${esc(p.id)}/poster" target="_blank">QR poster</a> <a class="btn gray" href="/admin/printers/${esc(p.id)}/poster.pdf" target="_blank">PDF</a>
         <form method="post" action="/admin/printers/${esc(p.id)}/reset-key" class="inline" onsubmit="return confirm('The phone will stop working until you type the new key into it. Continue?')"><button class="gray">New key</button></form></td>
     </tr>`;
   }).join('');
@@ -270,6 +271,13 @@ router.get('/admin/printers/:id/qr.png', async (req, res) => {
   const p = await printers.get(String(req.params.id));
   if (!p) return res.status(404).end();
   res.type('png').send(await QRCode.toBuffer(qrUrl(p.id), { width: 900, margin: 2, errorCorrectionLevel: 'M' }));
+});
+
+// The same poster as a PDF (what the bridge app prints as its test page).
+router.get('/admin/printers/:id/poster.pdf', async (req, res) => {
+  const p = await printers.get(String(req.params.id));
+  if (!p) return res.status(404).send('Not found');
+  res.type('application/pdf').set('Content-Disposition', `inline; filename="qr-poster-${p.id}.pdf"`).send(await posterPdf(p));
 });
 
 // A printable A4 poster to stick next to the printer.
