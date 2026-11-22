@@ -234,6 +234,8 @@ router.post('/api/jobs/:id/quote', express.json(), async (req, res) => {
     },
   }[mode];
   options.paper = paper;
+  const crops = pdf.cleanCrops(req.body.crops);
+  if (Object.keys(crops).length) options.crops = crops;
   try {
     const source = await storage.get(j.id, 'source.pdf');
     if (!source) return res.status(410).json({ error: 'This upload has expired. Please upload again.' });
@@ -335,6 +337,15 @@ router.post('/api/jobs/:id/refund-to', express.json(), async (req, res) => {
   await jobs.set(j.id, { refund_vpa: vpa });
   log(`job ${j.id} refund requested to ${vpa}`);
   res.json({ job: jobView(await jobs.get(j.id)) });
+});
+
+// The uploaded pages before layout, for the Adjust & crop screen.
+router.get('/api/jobs/:id/source.pdf', async (req, res) => {
+  const j = await findJob(req, res); if (!j) return;
+  if (!['uploaded', 'quoted', 'awaiting_payment'].includes(j.state)) return res.status(404).end();
+  const file = await storage.get(j.id, 'source.pdf');
+  if (!file) return res.status(404).end();
+  res.set('Cache-Control', 'private, max-age=600').type('application/pdf').send(file);
 });
 
 // The print-ready PDF, so the customer can see exactly what will print before paying.

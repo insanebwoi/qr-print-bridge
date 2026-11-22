@@ -155,4 +155,11 @@ a.btn { text-decoration: none; text-align: center; }
 .ed-actions .btn { margin-top: 0; }
 .ed-actions .btn.ghost { background: #1e293b; color: #fff; }
 
+.pv-nav .mini { white-space: nowrap; }
+.pv-nav .adj { border-color: var(--accent); color: var(--accent); }
+.pv-nav .adj.on { background: var(--accent); color: #fff; }
+.adj-page { min-width: 92px; text-align: center; font-size: 13.5px; color: #cbd5e1; align-self: center; }
+.adj-all { display: flex; gap: 6px; align-items: center; font-size: 13.5px; color: #e2e8f0; }
+.adj-all input { width: 18px; height: 18px; }
+
 @media (prefers-reduced-motion: reduce) { .st-ico.busy svg { animation: none; } }

@@ -246,3 +246,32 @@ test('admin shows a phone setup QR with the new key', async () => {
   const reset = await (await fetch(`${base}/admin/printers/${id}/reset-key`, { method: 'POST', headers: auth })).text();
   assert.match(reset, /Scan with the Print Bridge app/);
 });
+
+test('adjust & crop: only the chosen part prints, per page or for all pages', async () => {
+  const { printer: p4 } = await printers.create({ name: 'Crop shop', bwRate: 200, colorRate: 1000 });
+  await printers.heartbeat(p4.id, { printerReachable: true, ready: true });
+  const d = await PDFDocument.create(); d.addPage([600, 800]); d.addPage([600, 800]);
+  const fd = new FormData();
+  fd.append('files', new Blob([Buffer.from(await d.save())], { type: 'application/pdf' }), 'c.pdf');
+  const job = (await (await fetch(`${base}/api/printers/${p4.id}/jobs`, { method: 'POST', body: fd })).json()).job;
+  const src = await fetch(`${base}/api/jobs/${job.id}/source.pdf`);
+  assert.equal(src.headers.get('content-type'), 'application/pdf');
+
+  const quote = async (crops, fit = 'actual') => {
+    const r = await fetch(`${base}/api/jobs/${job.id}/quote`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pages: 'all', copies: 1, paper: 'a4', fit, crops }) });
+    assert.equal(r.status, 200);
+    const doc = await PDFDocument.load(Buffer.from(await (await fetch(`${base}/api/jobs/${job.id}/preview.pdf`)).arrayBuffer()));
+    return { job: (await r.json()).job, doc };
+  };
+  // Crop a wide strip from page 1 only → its sheet turns landscape; page 2 stays portrait.
+  let { job: j, doc } = await quote({ 0: [0, 0, 1, 0.3] }, 'fit');
+  assert.deepEqual(j.options.crops, { 0: [0, 0, 1, 0.3] });
+  assert.ok(doc.getPage(0).getWidth() > doc.getPage(0).getHeight());
+  assert.ok(doc.getPage(1).getWidth() < doc.getPage(1).getHeight());
+  // Same crop on all pages; junk is ignored, whole-page crop means none.
+  ({ job: j } = await quote({ all: [0.1, 0.1, 0.6, 0.9], x: 'junk', 5: [0, 0, 1, 1] }));
+  assert.deepEqual(j.options.crops, { all: [0.1, 0.1, 0.6, 0.9] });
+  ({ job: j } = await quote({ all: [0, 0, 1, 1] }));
+  assert.equal(j.options.crops, undefined);
+});

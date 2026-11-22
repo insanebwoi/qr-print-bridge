@@ -155,20 +155,52 @@ function place(sheet, emb, box, { fit = 'contain', autoRotate = false, sourceRot
   }
 }
 
-/** Embeds one page; a blank page (no content at all) becomes null and is left empty on the sheet. */
-async function embed(out, page) {
+/**
+ * Customer crops: { all: [x0, y0, x1, y1] } or { "<page index>": [...] }, as fractions of the page
+ * the way it looks on screen (0,0 = top-left). A page's own crop wins over "all".
+ */
+function cleanCrops(raw) {
+  if (!raw || typeof raw !== 'object') return {};
+  const out = {};
+  for (const [k, v] of Object.entries(raw).slice(0, 200)) {
+    if (!(k === 'all' || /^\d{1,4}$/.test(k)) || !Array.isArray(v) || v.length !== 4) continue;
+    let [x0, y0, x1, y1] = v.map((n) => Math.min(1, Math.max(0, Number(n) || 0)));
+    if (x0 > x1) [x0, x1] = [x1, x0];
+    if (y0 > y1) [y0, y1] = [y1, y0];
+    if (x1 - x0 < 0.03 || y1 - y0 < 0.03) continue; // too small to be meant
+    if (x0 < 0.002 && y0 < 0.002 && x1 > 0.998 && y1 > 0.998) continue; // whole page = no crop
+    out[k] = [x0, y0, x1, y1].map((n) => Math.round(n * 10000) / 10000);
+  }
+  return out;
+}
+const cropFor = (crops, i) => crops?.[String(i)] || crops?.all || null;
+
+/** Turns an on-screen crop into the page's own (unrotated) PDF box. */
+function cropBox(page, [x0, y0, x1, y1]) {
+  const mb = page.getMediaBox();
+  const W = mb.width, H = mb.height;
+  const r = ((page.getRotation().angle || 0) % 360 + 360) % 360;
+  const toPdf = (u, v) => ({
+    0: [u * W, (1 - v) * H], 90: [v * W, u * H], 180: [(1 - u) * W, v * H], 270: [(1 - v) * W, (1 - u) * H],
+  }[r] || [u * W, (1 - v) * H]);
+  const [ax, ay] = toPdf(x0, y0), [bx, by] = toPdf(x1, y1);
+  return { left: mb.x + Math.min(ax, bx), right: mb.x + Math.max(ax, bx), bottom: mb.y + Math.min(ay, by), top: mb.y + Math.max(ay, by) };
+}
+
+/** Embeds one page (cropped if asked); a blank page (no content at all) becomes null and is left empty on the sheet. */
+async function embed(out, page, crop = null) {
   // pdf-lib can't embed a page that has no content stream (a truly blank page), and only fails later on save.
   if (!page.node.Contents()) return null;
-  const [emb] = await out.embedPages([page]);
+  const [emb] = await out.embedPages([page], crop ? [cropBox(page, crop)] : undefined);
   return emb;
 }
 
-async function load(sourceBytes, indexes) {
+async function load(sourceBytes, indexes, crops = {}) {
   const src = await PDFDocument.load(sourceBytes, { updateMetadata: false });
   const out = await PDFDocument.create();
   const pages = indexes.map((i) => src.getPage(i));
   const embedded = [];
-  for (const p of pages) embedded.push(await embed(out, p));
+  for (let k = 0; k < pages.length; k++) embedded.push(await embed(out, pages[k], cropFor(crops, indexes[k])));
   return { src, out, pages, embedded, rotations: pages.map((p) => p.getRotation().angle || 0) };
 }
 
@@ -188,21 +220,26 @@ const oriented = ([w, h], landscape) => (landscape ? [h, w] : [w, h]);
  *          'actual' = 100 % size, centred; cropped if bigger than the sheet
  *  orient: 'auto' follows each page's shape; 'portrait' / 'landscape' force the sheet direction.
  */
-async function layoutDocument(sourceBytes, indexes, paper = PAPERS.a4, fit = 'fit', orient = 'auto') {
+async function layoutDocument(sourceBytes, indexes, paper = PAPERS.a4, fit = 'fit', orient = 'auto', crops = {}) {
   const src = await PDFDocument.load(sourceBytes, { updateMetadata: false });
   const out = await PDFDocument.create();
   for (const i of indexes) {
     const page = src.getPage(i);
-    const { width, height } = page.getSize();
+    const crop = cropFor(crops, i);
+    let { width, height } = page.getSize();
     const rot = page.getRotation().angle || 0;
+    if (crop) { // shape after cropping; the crop is measured across the page as it looks on screen
+      const [sx, sy] = [crop[2] - crop[0], crop[3] - crop[1]];
+      if (rot % 180) { width *= sy; height *= sx; } else { width *= sx; height *= sy; }
+    }
     const pageLandscape = (rot % 180 ? height : width) > (rot % 180 ? width : height);
     const landscape = orient === 'auto' ? pageLandscape : orient === 'landscape';
-    if (fit === 'fit' && landscape === pageLandscape && sameSize(width, height, paper.size)) {
+    if (!crop && fit === 'fit' && landscape === pageLandscape && sameSize(width, height, paper.size)) {
       const [copy] = await out.copyPages(src, [i]); // already the right size: untouched, sharpest
       out.addPage(copy);
       continue;
     }
-    const emb = await embed(out, page);
+    const emb = await embed(out, page, crop);
     const [sw, sh] = oriented(paper.size, landscape);
     const sheet = out.addPage([sw, sh]);
     const box = fit === 'fit' ? { x: MARGIN, y: MARGIN, w: sw - 2 * MARGIN, h: sh - 2 * MARGIN } : { x: 0, y: 0, w: sw, h: sh };
@@ -214,11 +251,11 @@ async function layoutDocument(sourceBytes, indexes, paper = PAPERS.a4, fit = 'fi
 const NUP = { 2: [2, 1, true], 4: [2, 2, false], 6: [2, 3, false], 9: [3, 3, false], 16: [4, 4, false] };
 
 /** Small print: 2, 4, 6, 9 or 16 pages on one sheet, in reading order. */
-async function layoutSmall(sourceBytes, indexes, perSheet, paper = PAPERS.a4) {
+async function layoutSmall(sourceBytes, indexes, perSheet, paper = PAPERS.a4, crops = {}) {
   const spec = NUP[perSheet];
   if (!spec) throw new UserError('Choose 2, 4, 6, 9 or 16 pages per sheet.');
   const [cols, rows, landscape] = spec;
-  const { out, embedded, rotations } = await load(sourceBytes, indexes);
+  const { out, embedded, rotations } = await load(sourceBytes, indexes, crops);
   const [sw, sh] = oriented(paper.size, landscape);
   const gap = 8;
   const cw = (sw - 2 * MARGIN - (cols - 1) * gap) / cols;
@@ -242,10 +279,10 @@ const CARD = [85.6 * MM, 54 * MM];
  * Uses the first two chosen pages (photos or PDF pages); one page = front only.
  * setsPerSheet: 1, 2 or 4 copies of the card on one sheet.
  */
-async function layoutIdCard(sourceBytes, indexes, setsPerSheet, turns = [], paper = PAPERS.a4) {
+async function layoutIdCard(sourceBytes, indexes, setsPerSheet, turns = [], paper = PAPERS.a4, crops = {}) {
   if (![1, 2, 4].includes(setsPerSheet)) throw new UserError('Choose 1, 2 or 4 cards per sheet.');
   const sides = indexes.slice(0, 2);
-  const { out, embedded, rotations } = await load(sourceBytes, sides);
+  const { out, embedded, rotations } = await load(sourceBytes, sides, crops);
   const [SW, SH] = paper.size;
   const sheet = out.addPage([SW, SH]);
   const [cw, ch] = CARD;
@@ -271,7 +308,7 @@ const PHOTO = {
 };
 
 /** Passport / stamp photos: the first chosen photo repeated in a grid, cropped to size, with cut lines. */
-async function layoutPhotos(sourceBytes, indexes, size, count, turn = 0, paper = PAPERS.a4) {
+async function layoutPhotos(sourceBytes, indexes, size, count, turn = 0, paper = PAPERS.a4, crops = {}) {
   const spec = PHOTO[size];
   if (!spec) throw new UserError('Choose a photo size.');
   const [wmm, hmm] = spec;
@@ -281,7 +318,7 @@ async function layoutPhotos(sourceBytes, indexes, size, count, turn = 0, paper =
   const rowsFit = Math.floor((SH - 2 * 10 * MM + gap) / (ph + gap));
   const max = cols * rowsFit;
   if (!(count >= 1 && count <= max)) throw new UserError(`Up to ${max} photos of this size fit on one ${paper.label} sheet.`);
-  const { out, embedded, rotations } = await load(sourceBytes, indexes.slice(0, 1));
+  const { out, embedded, rotations } = await load(sourceBytes, indexes.slice(0, 1), crops);
   const sheet = out.addPage([SW, SH]);
   const usedCols = Math.min(cols, count);
   const x0 = (SW - (usedCols * pw + (usedCols - 1) * gap)) / 2;
@@ -305,12 +342,13 @@ async function layout(sourceBytes, sourcePages, opts) {
   const paper = PAPERS[opts.paper] || PAPERS.a4;
   const fit = FITS.includes(opts.fit) ? opts.fit : 'fit';
   const orient = ORIENTS.includes(opts.orient) ? opts.orient : 'auto';
+  const crops = cleanCrops(opts.crops);
   let doc;
   switch (opts.mode) {
-    case 'small': doc = await layoutSmall(sourceBytes, indexes, Number(opts.perSheet), paper); break;
-    case 'idcard': doc = await layoutIdCard(sourceBytes, indexes, Number(opts.cardsPerSheet || 1), turns, paper); break;
-    case 'photo': doc = await layoutPhotos(sourceBytes, indexes, opts.photoSize || 'passport', Number(opts.photoCount), turns[0] || 0, paper); break;
-    case 'document': case undefined: case '': doc = await layoutDocument(sourceBytes, indexes, paper, fit, orient); break;
+    case 'small': doc = await layoutSmall(sourceBytes, indexes, Number(opts.perSheet), paper, crops); break;
+    case 'idcard': doc = await layoutIdCard(sourceBytes, indexes, Number(opts.cardsPerSheet || 1), turns, paper, crops); break;
+    case 'photo': doc = await layoutPhotos(sourceBytes, indexes, opts.photoSize || 'passport', Number(opts.photoCount), turns[0] || 0, paper, crops); break;
+    case 'document': case undefined: case '': doc = await layoutDocument(sourceBytes, indexes, paper, fit, orient, crops); break;
     default: throw new UserError('Unknown print type.');
   }
   return { bytes: Buffer.from(await doc.save()), sheets: doc.getPageCount(), usedPages: indexes.length, paper };
@@ -325,4 +363,4 @@ async function selectPages(sourceBytes, indexes) {
   return Buffer.from(await out.save());
 }
 
-module.exports = { PAPERS, FITS, ORIENTS, combine, jpegOrientation, parsePages, selectPages, layout, sniff, UserError, PHOTO, NUP, CARD, A4 };
+module.exports = { PAPERS, FITS, ORIENTS, cleanCrops, combine, jpegOrientation, parsePages, selectPages, layout, sniff, UserError, PHOTO, NUP, CARD, A4 };

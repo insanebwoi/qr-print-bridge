@@ -157,9 +157,10 @@
     <div class="preview">
       <div class="pv-head"><span>Preview</span><span id="pvInfo"></span></div>
       <div class="pv-box" id="pvBox"><canvas id="pvCanvas" hidden></canvas><div class="pv-msg" id="pvMsg">Preparing preview…</div></div>
-      <div class="pv-nav" id="pvNav" hidden>
-        <button type="button" class="mini" id="pvPrev">‹ Prev</button>
-        <button type="button" class="mini" id="pvNext">Next ›</button>
+      <div class="pv-nav">
+        <button type="button" class="mini" id="pvPrev" hidden>‹ Prev</button>
+        <button type="button" class="mini adj" id="adjBtn">✂ Adjust &amp; crop</button>
+        <button type="button" class="mini" id="pvNext" hidden>Next ›</button>
       </div>
     </div>
 
@@ -219,6 +220,22 @@
     </div>
   </div>
   <div class="ed-actions"><button type="button" class="btn ghost" id="edCancel">Cancel</button><button type="button" class="btn" id="edDone">Use this</button></div>
+</div>
+<!-- Adjust & crop the uploaded pages -->
+<div class="editor" id="adjust" hidden role="dialog" aria-modal="true" aria-label="Adjust and crop">
+  <div class="ed-head"><b>Adjust &amp; crop</b><span id="adjMsg">Drag the corners, or drag inside the box to move it. Only the part inside the box prints.</span></div>
+  <div class="ed-stage" id="adjStage"><div class="ed-frame"><canvas id="adjCanvas"></canvas><svg id="adjSvg" xmlns="http://www.w3.org/2000/svg"></svg></div></div>
+  <div class="ed-tools">
+    <button type="button" class="mini" id="adjPrev">‹</button><span class="adj-page" id="adjPage"></span><button type="button" class="mini" id="adjNext">›</button>
+    <label class="adj-all"><input type="checkbox" id="adjAll" checked> Same crop on every page</label>
+  </div>
+  <div class="ed-tools">
+    <div class="chips" id="adjShape">
+      <button type="button" data-shape="free" class="on">Free</button><button type="button" data-shape="sheet">Sheet shape</button><button type="button" data-shape="card">ID card</button><button type="button" data-shape="square">Square</button>
+    </div>
+    <button type="button" class="mini" id="adjReset">Whole page</button>
+  </div>
+  <div class="ed-actions"><button type="button" class="btn ghost" id="adjCancel">Cancel</button><button type="button" class="btn" id="adjDone">Apply</button></div>
 </div>
 <script src="/scan.js"></script>
 <script src="/print.js"></script>

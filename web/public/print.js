@@ -109,6 +109,7 @@
   drop.addEventListener('drop', (e) => { e.preventDefault(); drop.classList.remove('over'); addFiles(e.dataTransfer.files); });
 
   function afterUpload(allImages, count) {
+    opts.crops = {}; adjDoc = null; markAdjusted();
     $('docInfo').textContent = `${job.sourcePages} page${job.sourcePages > 1 ? 's' : ''} · ${job.fileNames}`;
     show('stepOptions'); alertBox('');
     // A single photo is most likely for passport photos; two photos most likely an ID card.
@@ -159,7 +160,7 @@
   const findDriveLink = (text) => (String(text || '').match(/https:\/\/(?:drive|docs)\.google\.com\/\S+/) || [])[0];
 
   // ── Step 2: print type, options, live preview ──
-  const opts = { mode: 'document', perSheet: 4, cardsPerSheet: 1, photoSize: 'passport', photoCount: 8, turns: [0, 0], paper: 'a4', fit: 'fit', orient: 'auto' };
+  const opts = { mode: 'document', perSheet: 4, cardsPerSheet: 1, photoSize: 'passport', photoCount: 8, turns: [0, 0], paper: 'a4', fit: 'fit', orient: 'auto', crops: {} };
   const FIT_HINTS = {
     fit: '',
     fill: 'The page is enlarged to cover the whole sheet; anything that sticks out at the edges is cut off.',
@@ -255,7 +256,7 @@
 
   function quoteBody() {
     return { mode: opts.mode, pages: pagesValue(), copies, color, perSheet: opts.perSheet, cardsPerSheet: opts.cardsPerSheet,
-      photoSize: opts.photoSize, photoCount: opts.photoCount, turns: opts.turns, paper: opts.paper, fit: opts.fit, orient: opts.orient };
+      photoSize: opts.photoSize, photoCount: opts.photoCount, turns: opts.turns, paper: opts.paper, fit: opts.fit, orient: opts.orient, crops: opts.crops };
   }
 
   /** Asks the server to lay out the sheet and price it; runs shortly after the last change. */
@@ -288,7 +289,7 @@
         if (seq !== quoteSeq) return;
         $('totalValue').textContent = '—';
         $('totalDetail').textContent = e.message;
-        $('pvMsg').textContent = e.message; $('pvMsg').hidden = false; $('pvCanvas').hidden = true; $('pvNav').hidden = true;
+        $('pvMsg').textContent = e.message; $('pvMsg').hidden = false; $('pvCanvas').hidden = true; $('pvPrev').hidden = $('pvNext').hidden = true;
       }
     })();
     return quoting;
@@ -339,9 +340,177 @@
     await page.render({ canvasContext: cv.getContext('2d'), viewport: vp }).promise;
     cv.hidden = false; $('pvMsg').hidden = true;
     $('pvInfo').textContent = `Sheet ${pvPage} of ${pvDoc.numPages}`;
-    $('pvNav').hidden = pvDoc.numPages < 2;
+    $('pvPrev').hidden = $('pvNext').hidden = pvDoc.numPages < 2;
     $('pvPrev').disabled = pvPage <= 1; $('pvNext').disabled = pvPage >= pvDoc.numPages;
   }
+  // ── Adjust & crop: choose which part of each uploaded page prints ──
+  const SHAPES = { card: 85.6 / 54, square: 1 };
+  let adjDoc = null, adjJob = null, adj = null;
+
+  function markAdjusted() {
+    const n = Object.keys(opts.crops).length;
+    $('adjBtn').classList.toggle('on', n > 0);
+    $('adjBtn').textContent = n ? '✂ Edit crop' : '✂ Adjust & crop';
+  }
+
+  async function openAdjust() {
+    if (!job) return;
+    $('adjBtn').disabled = true;
+    try {
+      const lib = await loadPdfJs();
+      if (!adjDoc || adjJob !== job.id) {
+        const data = await (await fetch(`/api/jobs/${job.id}/source.pdf`)).arrayBuffer();
+        adjDoc = await lib.getDocument({ data }).promise; adjJob = job.id;
+      }
+      const work = JSON.parse(JSON.stringify(opts.crops));
+      const perPage = Object.keys(work).some((k) => k !== 'all');
+      adj = { work, page: Math.max(0, Math.min(adjDoc.numPages - 1, pvPage - 1)), all: !perPage, shape: 'free', drag: null };
+      $('adjAll').checked = adj.all;
+      $('adjAll').closest('label').hidden = adjDoc.numPages < 2;
+      setShapeChip('free');
+      $('adjust').hidden = false; document.body.style.overflow = 'hidden';
+      await drawAdjust();
+    } catch (e) {
+      alertBox('Adjust is not available on this phone right now.', true);
+    } finally { $('adjBtn').disabled = false; }
+  }
+
+  const FULL = [0, 0, 1, 1];
+  const keyOf = () => (adj.all ? 'all' : String(adj.page));
+  const rectNow = () => (adj.all ? adj.work.all : adj.work[String(adj.page)] || adj.work.all) || FULL;
+  const setRect = (r) => { adj.work[keyOf()] = r.map((n) => Math.min(1, Math.max(0, n))); };
+
+  async function drawAdjust() {
+    const page = await adjDoc.getPage(adj.page + 1);
+    const base = page.getViewport({ scale: 1 });
+    const stage = $('adjStage');
+    const s = Math.min((stage.clientWidth - 40) / base.width, (stage.clientHeight - 40) / base.height);
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const vp = page.getViewport({ scale: s * dpr });
+    const cv = $('adjCanvas');
+    cv.width = vp.width; cv.height = vp.height;
+    adj.w = Math.round(base.width * s); adj.h = Math.round(base.height * s); adj.ratio = base.width / base.height;
+    cv.style.width = adj.w + 'px'; cv.style.height = adj.h + 'px';
+    const svg = $('adjSvg');
+    svg.setAttribute('width', adj.w); svg.setAttribute('height', adj.h); svg.setAttribute('viewBox', `0 0 ${adj.w} ${adj.h}`);
+    $('adjPage').textContent = `Page ${adj.page + 1} of ${adjDoc.numPages}`;
+    $('adjPrev').disabled = adj.page <= 0; $('adjNext').disabled = adj.page >= adjDoc.numPages - 1;
+    drawCrop();
+    const ctx = cv.getContext('2d');
+    ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, cv.width, cv.height);
+    await page.render({ canvasContext: ctx, viewport: vp }).promise;
+  }
+
+  function drawCrop() {
+    const [x0, y0, x1, y1] = rectNow();
+    const X0 = x0 * adj.w, Y0 = y0 * adj.h, X1 = x1 * adj.w, Y1 = y1 * adj.h;
+    const pts = [[X0, Y0], [X1, Y0], [X1, Y1], [X0, Y1]];
+    const thirds = [1, 2].map((k) => `<line x1="${X0 + (X1 - X0) * k / 3}" y1="${Y0}" x2="${X0 + (X1 - X0) * k / 3}" y2="${Y1}"/><line x1="${X0}" y1="${Y0 + (Y1 - Y0) * k / 3}" x2="${X1}" y2="${Y0 + (Y1 - Y0) * k / 3}"/>`).join('');
+    $('adjSvg').innerHTML =
+      `<path d="M0 0H${adj.w}V${adj.h}H0Z M${X0} ${Y0}H${X1}V${Y1}H${X0}Z" fill="rgba(15,23,42,.6)" fill-rule="evenodd"/>` +
+      `<g stroke="rgba(255,255,255,.35)" stroke-width="1">${thirds}</g>` +
+      `<rect x="${X0}" y="${Y0}" width="${X1 - X0}" height="${Y1 - Y0}" fill="none" stroke="#60a5fa" stroke-width="2"/>` +
+      pts.map(([x, y], i) => `<circle cx="${x}" cy="${y}" r="12" fill="rgba(255,255,255,.35)" stroke="#fff" stroke-width="3" class="${adj.drag?.corner === i ? 'on' : ''}"/>`).join('');
+  }
+
+  /** Width/height of the chosen shape, as fractions of this page (null = free). */
+  function shapeRatio() {
+    if (adj.shape === 'free') return null;
+    let r;
+    if (adj.shape === 'sheet') {
+      const p = PAPER_SIZE[opts.paper] || PAPER_SIZE.a4;
+      const [x0, y0, x1, y1] = rectNow();
+      const landscape = (x1 - x0) * adj.w > (y1 - y0) * adj.h;
+      r = landscape ? p[1] / p[0] : p[0] / p[1];
+    } else r = SHAPES[adj.shape];
+    return r / adj.ratio; // in fraction units: dx / dy
+  }
+  const PAPER_SIZE = { a4: [210, 297], a3: [297, 420], a5: [148, 210], letter: [216, 279], legal: [216, 356] };
+
+  /** Biggest box of the chosen shape, centred on the current one. */
+  function applyShape() {
+    const k = shapeRatio();
+    if (!k) return;
+    const [x0, y0, x1, y1] = rectNow();
+    const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
+    let w = x1 - x0, h = w / k;
+    if (h > y1 - y0) { h = y1 - y0; w = h * k; }
+    if (w > 1) { w = 1; h = w / k; } if (h > 1) { h = 1; w = h * k; }
+    const nx = Math.min(1 - w, Math.max(0, cx - w / 2)), ny = Math.min(1 - h, Math.max(0, cy - h / 2));
+    setRect([nx, ny, nx + w, ny + h]);
+  }
+
+  function setShapeChip(shape) {
+    adj.shape = shape;
+    $('adjShape').querySelectorAll('button').forEach((b) => b.classList.toggle('on', b.dataset.shape === shape));
+  }
+
+  function adjPoint(e) {
+    const r = $('adjSvg').getBoundingClientRect();
+    return [(e.clientX - r.left) / adj.w, (e.clientY - r.top) / adj.h];
+  }
+  $('adjStage').addEventListener('pointerdown', (e) => {
+    if (!adj) return;
+    const [u, v] = adjPoint(e);
+    const [x0, y0, x1, y1] = rectNow();
+    const corners = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
+    let corner = -1, best = 36;
+    corners.forEach(([cx, cy], i) => { const d = Math.hypot((cx - u) * adj.w, (cy - v) * adj.h); if (d < best) { best = d; corner = i; } });
+    if (corner >= 0) adj.drag = { corner };
+    else if (u > x0 && u < x1 && v > y0 && v < y1) adj.drag = { move: true, start: [u, v], rect: [x0, y0, x1, y1] };
+    else return;
+    $('adjStage').setPointerCapture(e.pointerId); e.preventDefault(); drawCrop();
+  });
+  $('adjStage').addEventListener('pointermove', (e) => {
+    if (!adj?.drag) return;
+    const [u, v] = adjPoint(e).map((n) => Math.min(1, Math.max(0, n)));
+    const MIN = 0.05;
+    if (adj.drag.move) {
+      const [a, b, c, d] = adj.drag.rect;
+      const dx = Math.min(1 - c, Math.max(-a, u - adj.drag.start[0])), dy = Math.min(1 - d, Math.max(-b, v - adj.drag.start[1]));
+      setRect([a + dx, b + dy, c + dx, d + dy]);
+    } else {
+      let [x0, y0, x1, y1] = rectNow();
+      const i = adj.drag.corner;
+      if (i === 0 || i === 3) x0 = Math.min(u, x1 - MIN); else x1 = Math.max(u, x0 + MIN);
+      if (i === 0 || i === 1) y0 = Math.min(v, y1 - MIN); else y1 = Math.max(v, y0 + MIN);
+      const k = shapeRatio();
+      if (k) { // keep the shape: the height follows the width, from the fixed opposite corner
+        const h = (x1 - x0) / k;
+        if (i === 0 || i === 1) y0 = Math.max(0, y1 - h); else y1 = Math.min(1, y0 + h);
+      }
+      setRect([x0, y0, x1, y1]);
+    }
+    drawCrop();
+  });
+  const adjEnd = () => { if (adj?.drag) { adj.drag = null; drawCrop(); } };
+  $('adjStage').addEventListener('pointerup', adjEnd);
+  $('adjStage').addEventListener('pointercancel', adjEnd);
+
+  $('adjShape').addEventListener('click', (e) => {
+    const b = e.target.closest('button'); if (!b) return;
+    setShapeChip(b.dataset.shape); applyShape(); drawCrop();
+  });
+  $('adjReset').addEventListener('click', () => { setShapeChip('free'); setRect(FULL); drawCrop(); });
+  $('adjAll').addEventListener('change', () => {
+    const cur = rectNow();
+    adj.all = $('adjAll').checked;
+    if (adj.all) { adj.work = { all: cur }; } else { adj.work[String(adj.page)] = cur; }
+    drawCrop();
+  });
+  $('adjPrev').addEventListener('click', () => { if (adj.page > 0) { adj.page--; drawAdjust(); } });
+  $('adjNext').addEventListener('click', () => { if (adj.page < adjDoc.numPages - 1) { adj.page++; drawAdjust(); } });
+  const closeAdjust = () => { $('adjust').hidden = true; document.body.style.overflow = ''; adj = null; };
+  $('adjCancel').addEventListener('click', closeAdjust);
+  $('adjDone').addEventListener('click', () => {
+    const isFull = (r) => r[0] < 0.002 && r[1] < 0.002 && r[2] > 0.998 && r[3] > 0.998;
+    opts.crops = Object.fromEntries(Object.entries(adj.work).filter(([, r]) => r && !isFull(r))
+      .map(([k, r]) => [k, r.map((n) => Math.round(n * 10000) / 10000)]));
+    closeAdjust(); markAdjusted(); requestQuote(0);
+  });
+  $('adjBtn').addEventListener('click', openAdjust);
+  window.addEventListener('resize', () => { if (adj) drawAdjust(); });
+
   $('pvPrev').addEventListener('click', () => { if (pvPage > 1) { pvPage--; drawPreview(); } });
   $('pvNext').addEventListener('click', () => { if (pvDoc && pvPage < pvDoc.numPages) { pvPage++; drawPreview(); } });
 
