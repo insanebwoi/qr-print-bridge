@@ -38,7 +38,7 @@
     const pill = $('statusPill');
     pill.textContent = printer.ready ? 'Ready' : printer.online ? 'Needs attention' : 'Offline';
     pill.className = 'pill ' + (printer.ready ? 'ok' : 'bad');
-    $('rates').textContent = `B&W ${rupees(printer.bwRate)}/page` + (printer.hasColor ? ` · Colour ${rupees(printer.colorRate)}/page` : '')
+    $('rates').textContent = printer.free ? 'Free printing · no payment needed' : `B&W ${rupees(printer.bwRate)}/page` + (printer.hasColor ? ` · Colour ${rupees(printer.colorRate)}/page` : '')
       + ` · ID card ${rupees(printer.hasColor ? printer.idColorRate : printer.idRate)} · Photos ${rupees(printer.photoRate)}/sheet`;
     if (!printer.hasColor) $('colorField').hidden = true;
     if (!printer.ready && $('stepStatus').hidden) {
@@ -51,50 +51,111 @@
     return true;
   }
 
-  // ── Step 1: upload ──
-  function setFiles(list) {
-    files = [...list].slice(0, 10);
+  // ── Step 1: files, camera, Drive link ──
+  // Photos are made upright and smaller on the phone; camera shots open the crop & straighten editor.
+  function renderFiles() {
     $('fileList').innerHTML = '';
-    for (const f of files) {
+    files.forEach((f, i) => {
       const row = document.createElement('div');
-      const name = document.createElement('span'); name.textContent = f.name;
-      const size = document.createElement('span'); size.textContent = (f.size / 1048576).toFixed(1) + ' MB';
-      row.append(name, size); $('fileList').append(row);
-    }
+      const name = document.createElement('span'); name.className = 'f-name'; name.textContent = f.name;
+      const act = document.createElement('span'); act.className = 'f-act';
+      const size = document.createElement('span'); size.className = 'f-size'; size.textContent = (f.size / 1048576).toFixed(1) + ' MB';
+      act.append(size);
+      if (Scan.isImage(f)) {
+        const crop = document.createElement('button'); crop.type = 'button'; crop.className = 'mini'; crop.textContent = 'Crop';
+        crop.addEventListener('click', async () => {
+          try { const out = await Scan.edit(f); if (out) { files[i] = out; renderFiles(); } } catch (e) { alertBox(e.message, true); }
+        });
+        act.append(crop);
+      }
+      const del = document.createElement('button'); del.type = 'button'; del.className = 'mini'; del.textContent = '✕';
+      del.setAttribute('aria-label', `Remove ${f.name}`);
+      del.addEventListener('click', () => { files.splice(i, 1); renderFiles(); });
+      act.append(del);
+      row.append(name, act); $('fileList').append(row);
+    });
     $('uploadBtn').disabled = !files.length;
+    $('uploadBtn').textContent = files.length ? `Upload ${files.length} file${files.length > 1 ? 's' : ''}` : 'Upload';
   }
-  $('fileInput').addEventListener('change', (e) => setFiles(e.target.files));
+
+  async function addFiles(list) {
+    const incoming = [...list];
+    if (!incoming.length) return;
+    alertBox('');
+    $('uploadBtn').disabled = true; $('uploadBtn').textContent = 'Preparing photos…';
+    for (const f of incoming) {
+      if (files.length >= 10) { alertBox('Up to 10 files at a time.', true); break; }
+      try { files.push(await Scan.normalize(f)); } catch (e) { alertBox(e.message, true); }
+    }
+    renderFiles();
+  }
+
+  $('fileInput').addEventListener('change', (e) => { addFiles(e.target.files); e.target.value = ''; });
+  $('camInput').addEventListener('change', async (e) => {
+    const shot = e.target.files[0]; e.target.value = '';
+    if (!shot) return;
+    try {
+      const out = await Scan.edit(shot, { autoDetect: true });
+      if (out) {
+        files.push(out); renderFiles();
+        alertBox(files.length < 10 ? 'Added. Tap "Take photo" again for the next page or the back side.' : '');
+      }
+    } catch (err) { alertBox(err.message, true); }
+  });
   const drop = $('drop');
   drop.addEventListener('dragover', (e) => { e.preventDefault(); drop.classList.add('over'); });
   drop.addEventListener('dragleave', () => drop.classList.remove('over'));
-  drop.addEventListener('drop', (e) => { e.preventDefault(); drop.classList.remove('over'); setFiles(e.dataTransfer.files); });
+  drop.addEventListener('drop', (e) => { e.preventDefault(); drop.classList.remove('over'); addFiles(e.dataTransfer.files); });
+
+  function afterUpload(allImages, count) {
+    $('docInfo').textContent = `${job.sourcePages} page${job.sourcePages > 1 ? 's' : ''} · ${job.fileNames}`;
+    show('stepOptions'); alertBox('');
+    // A single photo is most likely for passport photos; two photos most likely an ID card.
+    if (allImages && count === 1) opts.mode = 'photo';
+    else if (allImages && count === 2) opts.mode = 'idcard';
+    setColor(opts.mode === 'idcard' || opts.mode === 'photo');
+    renderMode();
+    requestQuote(0);
+  }
 
   $('uploadBtn').addEventListener('click', async () => {
     const btn = $('uploadBtn');
     const totalMb = files.reduce((n, f) => n + f.size, 0) / 1048576;
     if (cfg.maxUploadMb && totalMb > cfg.maxUploadMb) {
-      return alertBox(`Files are too large (${totalMb.toFixed(1)} MB). Up to ${cfg.maxUploadMb} MB in total — send fewer files at a time, or a smaller PDF.`, true);
+      $('linkBox').open = true;
+      return alertBox(`Files are too large (${totalMb.toFixed(1)} MB, limit ${cfg.maxUploadMb} MB). Send fewer files at a time, or put a big PDF on Google Drive and paste its link below.`, true);
     }
     btn.disabled = true; btn.textContent = 'Uploading…'; alertBox('');
     try {
       const fd = new FormData();
       files.forEach((f) => fd.append('files', f, f.name));
       job = (await api(`/api/printers/${encodeURIComponent(printerId)}/jobs`, { method: 'POST', body: fd })).job;
-      $('docInfo').textContent = `${job.sourcePages} page${job.sourcePages > 1 ? 's' : ''} · ${job.fileNames}`;
-      show('stepOptions');
-      // A single photo is most likely for passport photos; two photos most likely an ID card.
-      const allImages = files.every((f) => /^image\//.test(f.type));
-      if (allImages && files.length === 1) opts.mode = 'photo';
-      else if (allImages && files.length === 2) opts.mode = 'idcard';
-      setColor(opts.mode === 'idcard' || opts.mode === 'photo');
-      renderMode();
-      requestQuote(0);
+      afterUpload(files.every(Scan.isImage), files.length);
     } catch (e) {
       alertBox(e.message, true);
     } finally {
-      btn.disabled = !files.length; btn.textContent = 'Upload';
+      renderFiles();
     }
   });
+
+  async function fromLink(url) {
+    const btn = $('linkBtn');
+    btn.disabled = true; btn.textContent = 'Getting file from Drive…'; alertBox('');
+    try {
+      job = (await api(`/api/printers/${encodeURIComponent(printerId)}/jobs-from-link`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url }),
+      })).job;
+      afterUpload(false, 1);
+    } catch (e) {
+      alertBox(e.message, true);
+    } finally { btn.disabled = false; btn.textContent = 'Get file from Drive'; }
+  }
+  $('linkBtn').addEventListener('click', () => {
+    const url = $('linkInput').value.trim();
+    if (!url) return $('linkInput').focus();
+    fromLink(url);
+  });
+  const findDriveLink = (text) => (String(text || '').match(/https:\/\/(?:drive|docs)\.google\.com\/\S+/) || [])[0];
 
   // ── Step 2: print type, options, live preview ──
   const opts = { mode: 'document', perSheet: 4, cardsPerSheet: 1, photoSize: 'passport', photoCount: 8, turns: [0, 0] };
@@ -198,10 +259,11 @@
         if (seq !== quoteSeq) return;
         job = r.job; quoteOk = true; alertBox('');
         const rate = job.amount / Math.max(1, job.sheets * job.copies);
-        $('totalValue').textContent = rupees(job.amount);
-        $('totalDetail').textContent = `${job.sheets} sheet${job.sheets > 1 ? 's' : ''} × ${job.copies} × ${rupees(rate)}`;
+        const sheets = `${job.sheets} sheet${job.sheets > 1 ? 's' : ''} × ${job.copies}`;
+        $('totalValue').textContent = printer.free ? 'Free' : rupees(job.amount);
+        $('totalDetail').textContent = printer.free ? sheets : `${sheets} × ${rupees(rate)}`;
         $('payBtn').disabled = false;
-        $('payBtn').textContent = cfg.testMode ? `Print free (test) · ${rupees(job.amount)}` : `Pay ${rupees(job.amount)}`;
+        $('payBtn').textContent = printer.free ? 'Print now' : cfg.testMode ? `Print free (test) · ${rupees(job.amount)}` : `Pay ${rupees(job.amount)}`;
         loadPreview(seq);
       } catch (e) {
         if (seq !== quoteSeq) return;
@@ -286,6 +348,7 @@
       else await quoting;
       if (!quoteOk) throw new Error($('totalDetail').textContent || 'Please check the options.');
       const order = await api(`/api/jobs/${job.id}/order`, { method: 'POST' });
+      if (order.free) { job = order.job; return startStatus(); }
 
       if (order.fake) {
         if (!confirm(`TEST MODE — no payment needed.\nPrint this order (${rupees(order.amount)}) for free?`)) throw new Error('Cancelled.');
@@ -370,13 +433,17 @@
   };
 
   function renderStatus() {
-    const [kind, title, text] = STATES[job.state] || ['busy', 'Please wait', ''];
+    let [kind, title, text] = STATES[job.state] || ['busy', 'Please wait', ''];
+    if (job.payMethod === 'free') {
+      if (job.state === 'paid') title = 'Sent';
+      if (kind === 'bad' && job.state !== 'stuck') text = 'Please try again, or ask at the counter.';
+    }
     $('stIcon').className = 'st-ico ' + kind;
     $('stIcon').innerHTML = ICONS[kind];
     $('stTitle').textContent = title;
     $('stText').textContent = text + (job.message && kind === 'bad' ? ` (${job.message})` : '');
     const TYPE = { document: '', small: 'Small print · ', idcard: 'ID card · ', photo: 'Photos · ' }[job.mode] || '';
-    $('stMeta').textContent = `Order ${job.id} · ${TYPE}${job.sheets} sheet${job.sheets > 1 ? 's' : ''} × ${job.copies} · ${job.color ? 'Colour' : 'B&W'} · ${rupees(job.amount)}`;
+    $('stMeta').textContent = `Order ${job.id} · ${TYPE}${job.sheets} sheet${job.sheets > 1 ? 's' : ''} × ${job.copies} · ${job.color ? 'Colour' : 'B&W'} · ${job.payMethod === 'free' ? 'Free' : rupees(job.amount)}`;
     const owed = job.state === 'refund_owed';
     $('refundForm').hidden = !owed || job.refundRequested;
     if (owed && job.refundRequested) $('stText').textContent = 'Thanks. Your refund will be sent to your UPI ID soon. Keep this order number.';
@@ -405,6 +472,48 @@
     } catch (err) { alertBox(err.message, true); }
   });
 
+  // ── Installable app: "Share → Print" from WhatsApp and other apps (Android Chrome) ──
+  let installEvent = null;
+  function setupApp() {
+    const m = document.createElement('link');
+    m.rel = 'manifest'; m.href = `/p/${encodeURIComponent(printerId)}/manifest.webmanifest`;
+    document.head.append(m);
+    if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
+    window.addEventListener('beforeinstallprompt', (e) => {
+      e.preventDefault(); installEvent = e;
+      $('installBox').hidden = false;
+    });
+    window.addEventListener('appinstalled', () => { $('installBox').hidden = true; });
+  }
+  $('installBtn').addEventListener('click', async () => {
+    if (!installEvent) return;
+    installEvent.prompt();
+    await installEvent.userChoice.catch(() => {});
+    installEvent = null; $('installBox').hidden = true;
+  });
+
+  /** Picks up files the service worker saved from a share. Returns a Drive link if one was shared as text. */
+  async function takeShared() {
+    if (!('caches' in window)) return null;
+    try {
+      const cache = await caches.open('qrprint-share');
+      const meta = await (await cache.match('/__share/meta'))?.json();
+      if (!meta) return null;
+      const list = [];
+      for (let i = 0; i < meta.count; i++) {
+        const r = await cache.match(`/__share/${i}`);
+        if (!r) continue;
+        const blob = await r.blob();
+        list.push(new File([blob], decodeURIComponent(r.headers.get('X-Name') || `file-${i + 1}`), { type: blob.type }));
+      }
+      for (const k of await cache.keys()) await cache.delete(k);
+      if (Date.now() - meta.at > 10 * 60_000) return null; // an old share left behind
+      await addFiles(list);
+      if (list.length) alertBox('Shared file added. Check it, then tap Upload.');
+      return findDriveLink(meta.text);
+    } catch { return null; }
+  }
+
   // ── Start ──
   (async () => {
     cfg = await api('/api/config').catch(() => ({}));
@@ -413,6 +522,23 @@
     if (cfg.shopName) { $('shopName').textContent = cfg.shopName; document.title = `${cfg.shopName} — Print`; }
     if (!(await loadPrinter())) return;
     setInterval(loadPrinter, 15000);
+    if (printer.free) $('foot').textContent = 'Free printing. Files are deleted as soon as they print.';
+    setupApp();
+
+    // Opened from "Share → Print" (WhatsApp, Gallery, Files…) or a server-side share.
+    const qs = new URLSearchParams(location.search);
+    if (qs.has('shared') || qs.has('share') || qs.has('job')) history.replaceState(null, '', location.pathname);
+    if (qs.get('share') === 'failed') alertBox('The shared file could not be opened. Choose it here instead.', true);
+    if (qs.has('shared')) {
+      const link = await takeShared();
+      if (link && !files.length) { $('linkBox').open = true; $('linkInput').value = link; return fromLink(link); }
+    }
+    if (qs.get('job')) {
+      try {
+        job = (await api(`/api/jobs/${encodeURIComponent(qs.get('job'))}`)).job;
+        if (job.state === 'uploaded' || job.state === 'quoted') return afterUpload(false, 1);
+      } catch {}
+    }
     // Came back after a refresh while a paid order was printing: show its status again.
     let saved = null;
     try { saved = localStorage.getItem(STORE); } catch {}

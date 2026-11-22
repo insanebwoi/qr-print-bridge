@@ -1,0 +1,305 @@
+// Photo tools for the customer page, all on the phone (nothing extra is uploaded):
+//  - Scan.normalize(file): any photo → upright JPEG of sensible size (fixes sideways photos and
+//    big 12 MP camera files that would be too large to upload).
+//  - Scan.edit(file, { autoDetect }): full-screen editor to crop and straighten a page or card:
+//    drag 4 corners (found automatically when possible), rotate, and a Clean / B&W filter.
+window.Scan = (() => {
+  const $ = (id) => document.getElementById(id);
+  const MAX_SIDE = 3000;   // longest side of an uploaded photo
+  const EDIT_SIDE = 2600;  // working size inside the editor
+  const OUT_SIDE = 2400;   // longest side of a straightened page
+
+  const isImage = (f) => /^image\//.test(f.type) || /\.(jpe?g|png|heic|heif|webp|gif|bmp)$/i.test(f.name || '');
+  const baseName = (n) => String(n || 'photo').replace(/\.[^.]+$/, '');
+
+  async function decode(file) {
+    if ('createImageBitmap' in window) {
+      try { return await createImageBitmap(file, { imageOrientation: 'from-image' }); } catch {}
+    }
+    return new Promise((ok, fail) => {
+      const url = URL.createObjectURL(file);
+      const img = new Image();
+      img.onload = () => { ok(img); setTimeout(() => URL.revokeObjectURL(url), 2000); };
+      img.onerror = () => {
+        URL.revokeObjectURL(url);
+        fail(new Error(`"${file.name}" can't be opened on this phone${/hei[cf]/i.test(file.type + file.name) ? ' (HEIC photo)' : ''}. Use "Take photo" above, or send it as JPG.`));
+      };
+      img.src = url;
+    });
+  }
+  const dims = (img) => [img.naturalWidth || img.width, img.naturalHeight || img.height];
+
+  function toCanvas(img, maxSide) {
+    const [w, h] = dims(img);
+    const s = Math.min(1, maxSide / Math.max(w, h));
+    const c = document.createElement('canvas');
+    c.width = Math.round(w * s); c.height = Math.round(h * s);
+    const ctx = c.getContext('2d');
+    ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height); // transparent PNGs print on white
+    ctx.drawImage(img, 0, 0, c.width, c.height);
+    return c;
+  }
+
+  const toFile = (canvas, name) => new Promise((ok, fail) => canvas.toBlob(
+    (b) => (b ? ok(new File([b], `${baseName(name)}.jpg`, { type: 'image/jpeg' })) : fail(new Error('Could not save the photo.'))),
+    'image/jpeg', 0.9));
+
+  /** PDFs pass through. Small PNGs (screenshots) stay sharp. Everything else becomes an upright JPEG. */
+  async function normalize(file) {
+    if (!isImage(file)) return file;
+    if (file.type === 'image/png' && file.size < 2.5 * 1048576) return file;
+    // JPEGs are always re-saved: that bakes in the camera's rotation tag.
+    return toFile(toCanvas(await decode(file), MAX_SIDE), file.name);
+  }
+
+  // ── Page detection: bright paper on a darker background ──
+  function detect(canvas) {
+    const S = 240;
+    const s = S / Math.max(canvas.width, canvas.height);
+    const w = Math.max(8, Math.round(canvas.width * s)), h = Math.max(8, Math.round(canvas.height * s));
+    const c = document.createElement('canvas'); c.width = w; c.height = h;
+    const ctx = c.getContext('2d', { willReadFrequently: true });
+    ctx.filter = 'blur(1.5px)';
+    ctx.drawImage(canvas, 0, 0, w, h);
+    const d = ctx.getImageData(0, 0, w, h).data;
+    const g = new Uint8Array(w * h);
+    const hist = new Uint32Array(256);
+    for (let i = 0; i < w * h; i++) { const v = (d[i * 4] * 77 + d[i * 4 + 1] * 150 + d[i * 4 + 2] * 29) >> 8; g[i] = v; hist[v]++; }
+    // Otsu threshold
+    let sum = 0; for (let i = 0; i < 256; i++) sum += i * hist[i];
+    let sumB = 0, wB = 0, best = 0, th = 128;
+    for (let t = 0; t < 256; t++) {
+      wB += hist[t]; if (!wB) continue;
+      const wF = w * h - wB; if (!wF) break;
+      sumB += t * hist[t];
+      const between = wB * wF * (sumB / wB - (sum - sumB) / wF) ** 2;
+      if (between > best) { best = between; th = t; }
+    }
+    // Largest bright region
+    const seen = new Uint8Array(w * h);
+    const stack = new Int32Array(w * h);
+    let bestPix = null, bestN = 0;
+    for (let start = 0; start < w * h; start++) {
+      if (seen[start] || g[start] <= th) continue;
+      let top = 0, n = 0; stack[top++] = start; seen[start] = 1;
+      const pix = [];
+      while (top) {
+        const p = stack[--top]; pix.push(p); n++;
+        const x = p % w, y = (p / w) | 0;
+        if (x > 0 && !seen[p - 1] && g[p - 1] > th) { seen[p - 1] = 1; stack[top++] = p - 1; }
+        if (x < w - 1 && !seen[p + 1] && g[p + 1] > th) { seen[p + 1] = 1; stack[top++] = p + 1; }
+        if (y > 0 && !seen[p - w] && g[p - w] > th) { seen[p - w] = 1; stack[top++] = p - w; }
+        if (y < h - 1 && !seen[p + w] && g[p + w] > th) { seen[p + w] = 1; stack[top++] = p + w; }
+      }
+      if (n > bestN) { bestN = n; bestPix = pix; }
+    }
+    const share = bestN / (w * h);
+    if (!bestPix || share < 0.12 || share > 0.97) return null;
+    let tl, tr, br, bl, a = Infinity, b = -Infinity, c2 = -Infinity, e = Infinity;
+    for (const p of bestPix) {
+      const x = p % w, y = (p / w) | 0;
+      if (x + y < a) { a = x + y; tl = [x, y]; }
+      if (x + y > b) { b = x + y; br = [x, y]; }
+      if (x - y > c2) { c2 = x - y; tr = [x, y]; }
+      if (x - y < e) { e = x - y; bl = [x, y]; }
+    }
+    const k = canvas.width / w;
+    return [tl, tr, br, bl].map(([x, y]) => [Math.min(canvas.width, (x + 0.5) * k), Math.min(canvas.height, (y + 0.5) * k)]);
+  }
+
+  // ── Perspective straightening ──
+  function solve(A, bv) { // Gaussian elimination, 8×8
+    const n = bv.length;
+    for (let i = 0; i < n; i++) {
+      let m = i; for (let r = i + 1; r < n; r++) if (Math.abs(A[r][i]) > Math.abs(A[m][i])) m = r;
+      [A[i], A[m]] = [A[m], A[i]]; [bv[i], bv[m]] = [bv[m], bv[i]];
+      for (let r = i + 1; r < n; r++) {
+        const f = A[r][i] / A[i][i];
+        for (let c = i; c < n; c++) A[r][c] -= f * A[i][c];
+        bv[r] -= f * bv[i];
+      }
+    }
+    const x = Array(n).fill(0);
+    for (let i = n - 1; i >= 0; i--) { let s = bv[i]; for (let c = i + 1; c < n; c++) s -= A[i][c] * x[c]; x[i] = s / A[i][i]; }
+    return x;
+  }
+
+  function warp(src, q) {
+    const dist = (p, r) => Math.hypot(p[0] - r[0], p[1] - r[1]);
+    let W = Math.max(dist(q[0], q[1]), dist(q[3], q[2])), H = Math.max(dist(q[0], q[3]), dist(q[1], q[2]));
+    const s = Math.min(1, OUT_SIDE / Math.max(W, H));
+    W = Math.max(1, Math.round(W * s)); H = Math.max(1, Math.round(H * s));
+    const dst = [[0, 0], [W, 0], [W, H], [0, H]];
+    const A = [], bv = [];
+    for (let i = 0; i < 4; i++) {
+      const [u, v] = dst[i], [x, y] = q[i];
+      A.push([u, v, 1, 0, 0, 0, -u * x, -v * x]); bv.push(x);
+      A.push([0, 0, 0, u, v, 1, -u * y, -v * y]); bv.push(y);
+    }
+    const [a, b, c, d, e, f, g, h] = solve(A, bv);
+    const sw = src.width, sh = src.height;
+    const sd = src.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, sw, sh).data;
+    const out = document.createElement('canvas'); out.width = W; out.height = H;
+    const octx = out.getContext('2d');
+    const img = octx.createImageData(W, H); const od = img.data;
+    for (let v = 0; v < H; v++) {
+      for (let u = 0; u < W; u++) {
+        const z = g * u + h * v + 1;
+        let x = (a * u + b * v + c) / z, y = (d * u + e * v + f) / z;
+        x = Math.min(sw - 1.001, Math.max(0, x)); y = Math.min(sh - 1.001, Math.max(0, y));
+        const x0 = x | 0, y0 = y | 0, fx = x - x0, fy = y - y0;
+        const i00 = (y0 * sw + x0) * 4, i10 = i00 + 4, i01 = i00 + sw * 4, i11 = i01 + 4;
+        const o = (v * W + u) * 4;
+        for (let k = 0; k < 3; k++) {
+          const top = sd[i00 + k] + (sd[i10 + k] - sd[i00 + k]) * fx;
+          const bot = sd[i01 + k] + (sd[i11 + k] - sd[i01 + k]) * fx;
+          od[o + k] = top + (bot - top) * fy;
+        }
+        od[o + 3] = 255;
+      }
+    }
+    octx.putImageData(img, 0, 0);
+    return out;
+  }
+
+  // ── Filters: Clean = white paper, darker text (keeps colour); B&W = grey scan ──
+  function applyFilter(canvas, kind) {
+    if (kind === 'original') return;
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    const im = ctx.getImageData(0, 0, canvas.width, canvas.height); const d = im.data;
+    const hist = new Uint32Array(256); const n = d.length / 4;
+    for (let i = 0; i < d.length; i += 4) hist[(d[i] * 77 + d[i + 1] * 150 + d[i + 2] * 29) >> 8]++;
+    const pct = (p) => { let acc = 0; for (let v = 0; v < 256; v++) { acc += hist[v]; if (acc >= n * p) return v; } return 255; };
+    const lo = pct(0.02), hi = Math.max(lo + 30, pct(kind === 'bw' ? 0.6 : 0.75));
+    const lut = new Uint8ClampedArray(256);
+    for (let v = 0; v < 256; v++) lut[v] = 255 * Math.pow(Math.min(1, Math.max(0, (v - lo) / (hi - lo))), kind === 'bw' ? 1.25 : 1.1);
+    for (let i = 0; i < d.length; i += 4) {
+      if (kind === 'bw') {
+        const l = lut[(d[i] * 77 + d[i + 1] * 150 + d[i + 2] * 29) >> 8];
+        d[i] = d[i + 1] = d[i + 2] = l;
+      } else {
+        d[i] = lut[d[i]]; d[i + 1] = lut[d[i + 1]]; d[i + 2] = lut[d[i + 2]];
+      }
+    }
+    ctx.putImageData(im, 0, 0);
+  }
+
+  // ── Editor ──
+  let state = null;
+
+  function layoutStage() {
+    const stage = $('edStage');
+    const { src } = state;
+    const bw = stage.clientWidth - 32, bh = stage.clientHeight - 32;
+    const s = Math.min(bw / src.width, bh / src.height);
+    const dw = Math.max(1, Math.round(src.width * s)), dh = Math.max(1, Math.round(src.height * s));
+    const cv = $('edCanvas');
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    cv.width = dw * dpr; cv.height = dh * dpr;
+    cv.style.width = dw + 'px'; cv.style.height = dh + 'px';
+    const svg = $('edSvg');
+    svg.setAttribute('width', dw); svg.setAttribute('height', dh); svg.setAttribute('viewBox', `0 0 ${dw} ${dh}`);
+    state.scale = s; state.dw = dw; state.dh = dh;
+    const ctx = cv.getContext('2d', { willReadFrequently: true });
+    ctx.drawImage(src, 0, 0, cv.width, cv.height);
+    applyFilter(cv, state.filter);
+    drawCorners();
+  }
+
+  function drawCorners() {
+    const { corners, scale, dw, dh } = state;
+    const pts = corners.map(([x, y]) => [x * scale, y * scale]);
+    const poly = pts.map((p) => p.join(',')).join(' ');
+    $('edSvg').innerHTML =
+      `<path d="M0 0H${dw}V${dh}H0Z M${pts.map((p) => p.join(' ')).join(' L')}Z" fill="rgba(15,23,42,.55)" fill-rule="evenodd"/>` +
+      `<polygon points="${poly}" fill="none" stroke="#60a5fa" stroke-width="2"/>` +
+      pts.map(([x, y], i) => `<circle cx="${x}" cy="${y}" r="13" fill="rgba(255,255,255,.35)" stroke="#fff" stroke-width="3" class="${state.drag === i ? 'on' : ''}"/>`).join('');
+  }
+
+  const full = (c) => [[0, 0], [c.width, 0], [c.width, c.height], [0, c.height]];
+
+  function pointerPos(e) {
+    const r = $('edSvg').getBoundingClientRect();
+    return [(e.clientX - r.left) / state.scale, (e.clientY - r.top) / state.scale];
+  }
+
+  function bindOnce() {
+    if (bindOnce.done) return; bindOnce.done = true;
+    const stage = $('edStage');
+    stage.addEventListener('pointerdown', (e) => {
+      if (!state) return;
+      const [x, y] = pointerPos(e);
+      let best = -1, bd = 48 / state.scale;
+      state.corners.forEach(([cx, cy], i) => { const dd = Math.hypot(cx - x, cy - y); if (dd < bd) { bd = dd; best = i; } });
+      if (best < 0) return;
+      state.drag = best; stage.setPointerCapture(e.pointerId); e.preventDefault(); drawCorners();
+    });
+    stage.addEventListener('pointermove', (e) => {
+      if (!state || state.drag == null) return;
+      const [x, y] = pointerPos(e);
+      state.corners[state.drag] = [Math.min(state.src.width, Math.max(0, x)), Math.min(state.src.height, Math.max(0, y))];
+      drawCorners();
+    });
+    const end = () => { if (state && state.drag != null) { state.drag = null; drawCorners(); } };
+    stage.addEventListener('pointerup', end); stage.addEventListener('pointercancel', end);
+    window.addEventListener('resize', () => { if (state) layoutStage(); });
+
+    $('edRotate').addEventListener('click', () => {
+      const { src } = state;
+      const r = document.createElement('canvas'); r.width = src.height; r.height = src.width;
+      const ctx = r.getContext('2d'); ctx.translate(r.width, 0); ctx.rotate(Math.PI / 2); ctx.drawImage(src, 0, 0);
+      const [tl, tr, br, bl] = state.corners;
+      state.corners = [bl, tl, tr, br].map(([x, y]) => [src.height - y, x]);
+      state.src = r; layoutStage();
+    });
+    $('edFind').addEventListener('click', () => {
+      const found = detect(state.src);
+      state.corners = found || full(state.src);
+      $('edMsg').textContent = found ? 'Page found. Fine-tune the corners if needed.' : 'Could not find the page edges. Drag the 4 dots to the corners.';
+      drawCorners();
+    });
+    $('edFull').addEventListener('click', () => { state.corners = full(state.src); $('edMsg').textContent = 'Whole photo selected.'; drawCorners(); });
+    $('edFilter').addEventListener('click', (e) => {
+      const b = e.target.closest('button'); if (!b) return;
+      state.filter = b.dataset.f;
+      $('edFilter').querySelectorAll('button').forEach((x) => x.classList.toggle('on', x === b));
+      layoutStage();
+    });
+    $('edCancel').addEventListener('click', () => close(null));
+    $('edDone').addEventListener('click', async () => {
+      const btn = $('edDone'); btn.disabled = true; btn.textContent = 'Saving…';
+      await new Promise((r) => setTimeout(r, 30)); // let the label paint before the heavy work
+      try {
+        const out = warp(state.src, state.corners);
+        applyFilter(out, state.filter);
+        close(await toFile(out, state.name.startsWith('scan') ? state.name : `${baseName(state.name)}-scan`));
+      } catch (err) {
+        $('edMsg').textContent = err.message;
+      } finally { btn.disabled = false; btn.textContent = 'Use this'; }
+    });
+  }
+
+  function close(result) {
+    $('editor').hidden = true;
+    document.body.style.overflow = '';
+    const done = state?.resolve; state = null;
+    done?.(result);
+  }
+
+  /** Opens the editor. Resolves with the straightened JPEG File, or null if cancelled. */
+  async function edit(file, { autoDetect = false } = {}) {
+    bindOnce();
+    const src = toCanvas(await decode(file), EDIT_SIDE);
+    return new Promise((resolve) => {
+      const found = autoDetect ? detect(src) : null;
+      state = { src, name: file.name || 'scan', corners: found || full(src), filter: 'original', drag: null, resolve };
+      $('edMsg').textContent = found ? 'Page found. Drag the dots to fine-tune.' : 'Drag the 4 dots to the corners of the page or card.';
+      $('edFilter').querySelectorAll('button').forEach((x) => x.classList.toggle('on', x.dataset.f === 'original'));
+      $('editor').hidden = false;
+      document.body.style.overflow = 'hidden';
+      requestAnimationFrame(layoutStage);
+    });
+  }
+
+  return { isImage, normalize, edit, decode };
+})();

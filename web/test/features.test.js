@@ -1,0 +1,141 @@
+// Free kiosk printers, sideways phone photos, Google Drive links, and "Share → Print".
+const { test, before, after } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+
+const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qrprint-feat-'));
+Object.assign(process.env, {
+  DATA_DIR: dataDir, DEV_FAKE_PAYMENTS: '0', PAYMENT_MODE: 'upi',
+  UPI_ID: 'shop@okaxis', UPI_NAME: 'Test Shop', ADMIN_PASSWORD: 'secret',
+  RAZORPAY_KEY_ID: '', RAZORPAY_KEY_SECRET: '', TURSO_DATABASE_URL: '', BLOB_READ_WRITE_TOKEN: '',
+});
+
+const { PDFDocument } = require('pdf-lib');
+const app = require('../src/server');
+const { printers, jobs, init } = require('../src/db');
+const pdf = require('../src/pdf');
+const { failAndRefund } = require('../src/lifecycle');
+
+let server, base, printer, key;
+before(async () => {
+  server = app.listen(0);
+  await new Promise((r) => server.once('listening', r));
+  base = `http://127.0.0.1:${server.address().port}`;
+  await init();
+  ({ printer, key } = await printers.create({ name: 'Kiosk', bwRate: 200, colorRate: 1000, free: true }));
+  await printers.heartbeat(printer.id, { printerReachable: true, ready: true });
+});
+after(() => { server.close(); fs.rmSync(dataDir, { recursive: true, force: true }); });
+
+const bridge = (p, body) => fetch(base + p, {
+  method: body ? 'POST' : 'GET',
+  headers: { Authorization: `Bearer ${key}`, 'X-Printer-Id': printer.id, 'Content-Type': 'application/json' },
+  body: body ? JSON.stringify(body) : undefined,
+});
+const pdfFile = async (pages) => {
+  const d = await PDFDocument.create();
+  for (let i = 0; i < pages; i++) d.addPage([595, 842]);
+  return new Blob([Buffer.from(await d.save())], { type: 'application/pdf' });
+};
+async function uploadAndQuote(pages = 2) {
+  const fd = new FormData();
+  fd.append('files', await pdfFile(pages), 'a.pdf');
+  const job = (await (await fetch(`${base}/api/printers/${printer.id}/jobs`, { method: 'POST', body: fd })).json()).job;
+  const q = await (await fetch(`${base}/api/jobs/${job.id}/quote`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{"pages":"all","copies":2}' })).json();
+  return q.job;
+}
+
+// A 4×2 (landscape) JPEG.
+const TINY_JPG = Buffer.from('/9j/4AAQSkZJRgABAQAASABIAAD/4QBMRXhpZgAATU0AKgAAAAgAAYdpAAQAAAABAAAAGgAAAAAAA6ABAAMAAAABAAEAAKACAAQAAAABAAAABKADAAQAAAABAAAAAgAAAAD/wAARCAACAAQDASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9sAQwACAgICAgIDAgIDBQMDAwUGBQUFBQYIBgYGBgYICggICAgICAoKCgoKCgoKDAwMDAwMDg4ODg4PDw8PDw8PDw8P/9sAQwECAgIEBAQHBAQHEAsJCxAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQ/90ABAAB/9oADAMBAAIRAxEAPwD8gPFgA/sbH/QNt/8A2auSrrvFv/MG/wCwbb/+zVyNfcHhn//Z', 'base64');
+function withOrientation(jpg, o) {
+  // APP1 "Exif" segment with a big-endian TIFF header and one IFD entry: Orientation = o.
+  const tiff = Buffer.from([0x4d, 0x4d, 0, 42, 0, 0, 0, 8, 0, 1, 0x01, 0x12, 0, 3, 0, 0, 0, 1, 0, o, 0, 0, 0, 0, 0, 0]);
+  const body = Buffer.concat([Buffer.from('Exif\0\0', 'latin1'), tiff]);
+  const head = Buffer.from([0xff, 0xe1, 0, 0]); head.writeUInt16BE(body.length + 2, 2);
+  return Buffer.concat([jpg.subarray(0, 2), head, body, jpg.subarray(2)]);
+}
+
+test('free kiosk printer: no payment, prints, not in earnings, no refund owed on failure', async () => {
+  const p = await (await fetch(`${base}/api/printers/${printer.id}`)).json();
+  assert.equal(p.free, true);
+  const job = await uploadAndQuote(2);
+  assert.equal(job.amount, 0);
+  const order = await (await fetch(`${base}/api/jobs/${job.id}/order`, { method: 'POST' })).json();
+  assert.equal(order.free, true);
+  assert.equal(order.job.state, 'paid');
+  assert.equal(order.job.payMethod, 'free');
+  const handed = await (await bridge('/api/bridge/next')).json();
+  assert.equal(handed.id, job.id);
+  await bridge(`/api/bridge/jobs/${job.id}/status`, { state: 'done' });
+  const start = new Date(); start.setHours(0, 0, 0, 0);
+  assert.equal((await jobs.earningsSince(start.getTime())).count, 0);
+  assert.equal((await jobs.freeSince(start.getTime())).count, 1);
+
+  const job2 = await uploadAndQuote(1);
+  await fetch(`${base}/api/jobs/${job2.id}/order`, { method: 'POST' });
+  await failAndRefund(await jobs.get(job2.id), 'media-jam');
+  assert.equal((await jobs.get(job2.id)).state, 'failed');
+
+  const auth = { Authorization: 'Basic ' + Buffer.from('a:secret').toString('base64') };
+  const html = await (await fetch(`${base}/admin`, { headers: auth })).text();
+  assert.match(html, /Free \(kiosk\)/);
+  assert.match(html, /class="tag free">FREE/);
+  const poster = await (await fetch(`${base}/admin/printers/${printer.id}/poster`, { headers: auth })).text();
+  assert.match(poster, /Free printing/);
+});
+
+test('admin can switch a printer between paid and free', async () => {
+  const { printer: p2 } = await printers.create({ name: 'Paid one', bwRate: 300, colorRate: 1000 });
+  assert.equal(p2.free, 0);
+  const auth = { Authorization: 'Basic ' + Buffer.from('a:secret').toString('base64'), 'Content-Type': 'application/x-www-form-urlencoded' };
+  const r = await fetch(`${base}/admin/printers/${p2.id}`, { method: 'POST', headers: auth, redirect: 'manual',
+    body: 'name=Paid+one&location=&bw=3&color=10&idRate=0&photoRate=0&hasColor=1&enabled=1&free=1' });
+  assert.equal(r.status, 302);
+  assert.equal((await printers.get(p2.id)).free, 1);
+});
+
+test('sideways phone photos are turned upright', async () => {
+  assert.equal(pdf.jpegOrientation(TINY_JPG), 1);
+  assert.equal(pdf.jpegOrientation(withOrientation(TINY_JPG, 6)), 6);
+  for (const [o, portrait] of [[1, false], [6, true], [8, true], [3, false]]) {
+    const doc = await pdf.combine([{ buffer: withOrientation(TINY_JPG, o), originalname: 'p.jpg' }]);
+    const { width, height } = doc.getPage(0).getSize();
+    assert.equal(height > width, portrait, `orientation ${o}`);
+    await doc.save();
+  }
+});
+
+test('Office files get a helpful message', async () => {
+  await assert.rejects(pdf.combine([{ buffer: Buffer.from('PK\x03\x04 junk'), originalname: 'cv.docx' }]), /Save it as PDF/);
+});
+
+test('Drive link: only Google links are accepted, folders are explained', async () => {
+  const post = (url) => fetch(`${base}/api/printers/${printer.id}/jobs-from-link`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url }) });
+  let r = await post('https://example.com/file.pdf');
+  assert.equal(r.status, 400);
+  assert.match((await r.json()).error, /Google Drive/);
+  r = await post('http://drive.google.com/file/d/abcdefghijklmnop/view');
+  assert.equal(r.status, 400);
+  r = await post('https://drive.google.com/drive/folders/abcdefghijklmnop');
+  assert.match((await r.json()).error, /folder/);
+});
+
+test('install manifest offers "Share → Print", and a share without the service worker still works', async () => {
+  const m = await (await fetch(`${base}/p/${printer.id}/manifest.webmanifest`)).json();
+  assert.equal(m.share_target.action, `/p/${printer.id}/share`);
+  assert.equal(m.share_target.method, 'POST');
+  assert.equal(m.start_url, `/p/${printer.id}`);
+
+  const fd = new FormData();
+  fd.append('files', await pdfFile(3), 'shared.pdf');
+  const r = await fetch(`${base}/p/${printer.id}/share`, { method: 'POST', body: fd, redirect: 'manual' });
+  assert.equal(r.status, 303);
+  const id = new URL(r.headers.get('location'), base).searchParams.get('job');
+  assert.ok(id);
+  assert.equal((await jobs.get(id)).source_pages, 3);
+
+  const empty = await fetch(`${base}/p/${printer.id}/share`, { method: 'POST', body: new FormData(), redirect: 'manual' });
+  assert.match(empty.headers.get('location'), /share=failed/);
+});

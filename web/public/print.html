@@ -27,16 +27,36 @@
   <!-- Step 1: upload -->
   <section class="card" id="stepUpload">
     <h2><span class="n">1</span> Choose your file</h2>
-    <label class="drop" id="drop">
-      <input type="file" id="fileInput" accept="application/pdf,image/jpeg,image/png,.pdf,.jpg,.jpeg,.png" multiple>
-      <span class="drop-ico" aria-hidden="true">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V4m0 0-4.5 4.5M12 4l4.5 4.5"/><path d="M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></svg>
-      </span>
-      <span class="drop-main">Tap to choose PDF or photos</span>
-      <span class="drop-sub">Up to 10 files · they print in the order chosen</span>
-    </label>
+    <div class="pick">
+      <label class="drop" id="camBtn">
+        <input type="file" id="camInput" accept="image/*" capture="environment">
+        <span class="drop-ico" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8.5A1.5 1.5 0 0 1 5.5 7h2l1.5-2h6l1.5 2h2A1.5 1.5 0 0 1 20 8.5v9a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 17.5z"/><circle cx="12" cy="12.5" r="3.5"/></svg>
+        </span>
+        <span class="drop-main">Take photo</span>
+        <span class="drop-sub">Scan a page or ID card</span>
+      </label>
+      <label class="drop" id="drop">
+        <input type="file" id="fileInput" accept="application/pdf,image/*,.pdf" multiple>
+        <span class="drop-ico" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V4m0 0-4.5 4.5M12 4l4.5 4.5"/><path d="M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></svg>
+        </span>
+        <span class="drop-main">Choose files</span>
+        <span class="drop-sub">PDF or photos · Gallery, Files, Drive</span>
+      </label>
+    </div>
     <div class="files" id="fileList"></div>
     <button class="btn" id="uploadBtn" disabled>Upload</button>
+    <details class="more" id="linkBox">
+      <summary>Have a Google Drive link?</summary>
+      <input class="input" id="linkInput" placeholder="https://drive.google.com/…" inputmode="url" autocomplete="off" autocapitalize="off">
+      <button class="btn ghost" id="linkBtn" type="button">Get file from Drive</button>
+      <p class="small muted">Share the file as "Anyone with the link". Google Docs, Sheets and Slides print as PDF. Works for big files too (up to 40 MB).</p>
+    </details>
+    <div class="install" id="installBox" hidden>
+      <div><b>Print straight from WhatsApp</b><br><span>Add this printer to your home screen. Then in WhatsApp: open the file → Share → <b>Print</b>.</span></div>
+      <button class="mini" id="installBtn" type="button">Add</button>
+    </div>
   </section>
 
   <!-- Step 2: options -->
@@ -169,6 +189,22 @@
 
   <footer class="foot" id="foot">Files are deleted as soon as they print.</footer>
 </main>
+
+<!-- Crop & straighten editor -->
+<div class="editor" id="editor" hidden role="dialog" aria-modal="true" aria-label="Crop and straighten">
+  <div class="ed-head"><b>Crop &amp; straighten</b><span id="edMsg"></span></div>
+  <div class="ed-stage" id="edStage"><div class="ed-frame"><canvas id="edCanvas"></canvas><svg id="edSvg" xmlns="http://www.w3.org/2000/svg"></svg></div></div>
+  <div class="ed-tools">
+    <button type="button" class="mini" id="edRotate">↻ Rotate</button>
+    <button type="button" class="mini" id="edFind">Find page</button>
+    <button type="button" class="mini" id="edFull">Whole photo</button>
+    <div class="chips" id="edFilter">
+      <button type="button" data-f="original" class="on">Original</button><button type="button" data-f="clean">Clean</button><button type="button" data-f="bw">B&amp;W</button>
+    </div>
+  </div>
+  <div class="ed-actions"><button type="button" class="btn ghost" id="edCancel">Cancel</button><button type="button" class="btn" id="edDone">Use this</button></div>
+</div>
+<script src="/scan.js"></script>
 <script src="/print.js"></script>
 </body>
 </html>

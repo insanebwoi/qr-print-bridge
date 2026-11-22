@@ -16,6 +16,33 @@ function sniff(buf) {
   return null;
 }
 
+/** EXIF orientation of a JPEG (1 = upright, 3 = upside down, 6 = turn right, 8 = turn left). */
+function jpegOrientation(buf) {
+  try {
+    let i = 2;
+    while (i + 4 < buf.length && buf[i] === 0xff) {
+      const marker = buf[i + 1];
+      const len = buf.readUInt16BE(i + 2);
+      if (marker === 0xe1 && buf.subarray(i + 4, i + 10).toString('latin1') === 'Exif\0\0') {
+        const t = i + 10;
+        const le = buf.subarray(t, t + 2).toString('latin1') === 'II';
+        const u16 = (o) => (le ? buf.readUInt16LE(t + o) : buf.readUInt16BE(t + o));
+        const u32 = (o) => (le ? buf.readUInt32LE(t + o) : buf.readUInt32BE(t + o));
+        const ifd = u32(4);
+        const n = u16(ifd);
+        for (let k = 0; k < n; k++) {
+          const e = ifd + 2 + k * 12;
+          if (u16(e) === 0x0112) return u16(e + 8);
+        }
+        return 1;
+      }
+      if (marker === 0xda) break; // image data starts; no EXIF before it
+      i += 2 + len;
+    }
+  } catch {}
+  return 1;
+}
+
 /**
  * Combines the uploaded PDFs and photos, in order, into one PDF.
  * A photo becomes a page the exact shape of the photo, so later layouts
@@ -28,19 +55,32 @@ async function combine(files) {
     if (type === 'pdf') {
       let src;
       try {
-        src = await PDFDocument.load(f.buffer, { updateMetadata: false });
+        src = await PDFDocument.load(f.buffer.byteOffset ? new Uint8Array(f.buffer) : f.buffer, { updateMetadata: false });
       } catch (e) {
         throw new UserError(`"${f.originalname}" could not be opened. If it has a password, remove it and try again.`);
       }
       const pages = await out.copyPages(src, src.getPageIndices());
       pages.forEach((p) => out.addPage(p));
     } else if (type === 'jpg' || type === 'png') {
-      const img = type === 'jpg' ? await out.embedJpg(f.buffer) : await out.embedPng(f.buffer);
-      const [pw, ph] = img.width > img.height ? [A4[1], A4[0]] : A4;
-      const s = Math.min(pw / img.width, ph / img.height);
-      const page = out.addPage([img.width * s, img.height * s]);
-      page.drawImage(img, { x: 0, y: 0, width: img.width * s, height: img.height * s });
+      // pdf-lib reads the whole underlying memory, so small Node buffers (which share a pool) are copied out first.
+      const bytes = f.buffer.byteOffset ? new Uint8Array(f.buffer) : f.buffer;
+      const img = type === 'jpg' ? await out.embedJpg(bytes) : await out.embedPng(bytes);
+      // Phone cameras save the picture sideways and add a "rotate me" tag; apply it.
+      const orient = type === 'jpg' ? jpegOrientation(f.buffer) : 1;
+      const sideways = orient === 6 || orient === 8;
+      const [iw, ih] = sideways ? [img.height, img.width] : [img.width, img.height];
+      const [pw, ph] = iw > ih ? [A4[1], A4[0]] : A4;
+      const s = Math.min(pw / iw, ph / ih);
+      const w = img.width * s, h = img.height * s; // drawn size before rotation
+      const page = out.addPage([iw * s, ih * s]);
+      if (orient === 6) page.drawImage(img, { x: 0, y: w, width: w, height: h, rotate: degrees(-90) });
+      else if (orient === 8) page.drawImage(img, { x: h, y: 0, width: w, height: h, rotate: degrees(90) });
+      else if (orient === 3) page.drawImage(img, { x: w, y: h, width: w, height: h, rotate: degrees(180) });
+      else page.drawImage(img, { x: 0, y: 0, width: w, height: h });
     } else {
+      if (/\.(docx?|xlsx?|pptx?|odt|rtf)$/i.test(f.originalname || '')) {
+        throw new UserError(`"${f.originalname}" is an Office file. Save it as PDF first (Word/Docs: File → Download/Save as → PDF), or share it as a Google Docs link.`);
+      }
       throw new UserError(`"${f.originalname}" is not a PDF, JPG or PNG.`);
     }
   }
@@ -256,4 +296,4 @@ async function selectPages(sourceBytes, indexes) {
   return Buffer.from(await out.save());
 }
 
-module.exports = { combine, parsePages, selectPages, layout, sniff, UserError, PHOTO, NUP, CARD, A4 };
+module.exports = { combine, jpegOrientation, parsePages, selectPages, layout, sniff, UserError, PHOTO, NUP, CARD, A4 };

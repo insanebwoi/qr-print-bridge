@@ -20,10 +20,10 @@ app.use((req, res, next) => {
       "script-src 'self' 'unsafe-inline' https://checkout.razorpay.com https://cdnjs.cloudflare.com",
       "worker-src 'self' blob: https://cdnjs.cloudflare.com",
       "style-src 'self' 'unsafe-inline'",
-      "img-src 'self' data: https://*.razorpay.com",
+      "img-src 'self' data: blob: https://*.razorpay.com",
       "connect-src 'self' https://*.razorpay.com",
       "frame-src https://api.razorpay.com https://checkout.razorpay.com",
-      "object-src 'none'", "base-uri 'self'",
+      "manifest-src 'self'", "object-src 'none'", "base-uri 'self'",
     ].join('; '),
   });
   next();

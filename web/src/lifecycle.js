@@ -39,7 +39,7 @@ async function failAndRefund(job, reason) {
   if (!(await jobs.transition(job.id, REFUNDABLE, 'failed', { message: reason }))) return;
   await deleteFiles(job.id);
   log(`job ${job.id} failed: ${reason}`);
-  if (!job.payment_id) return;
+  if (!job.payment_id || job.pay_method === 'free') return; // free kiosk: nothing to refund
   if (job.pay_method === 'upi') {
     // Money went straight to your UPI ID, so it is sent back by hand (admin → Refunds owed).
     await jobs.set(job.id, { state: 'refund_owed' });

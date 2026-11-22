@@ -38,6 +38,7 @@ function printerView(p) {
     online: printers.isOnline(p), ready: printers.canPrint(p),
     alerts: JSON.parse(p.status_json || '{}').reasons || [],
     maxCopies: config.maxCopies,
+    free: Boolean(p.free),
   };
 }
 
@@ -88,20 +89,123 @@ router.post('/api/printers/:id/jobs', rateLimit, (req, res, next) => {
   if (!p || !p.enabled) return res.status(404).json({ error: 'This printer QR is not active.' });
   if (!req.files?.length) return res.status(400).json({ error: 'Choose a file first.' });
   try {
-    const doc = await pdf.combine(req.files);
-    const pages = doc.getPageCount();
-    if (pages > config.maxPagesPerOrder) {
-      return res.status(400).json({ error: `Up to ${config.maxPagesPerOrder} pages per order. This has ${pages}.` });
-    }
-    const names = req.files.map((f) => f.originalname).join(', ').slice(0, 300);
-    const id = await jobs.create(p.id, names, pages);
-    await storage.put(id, 'source.pdf', Buffer.from(await doc.save()));
-    res.json({ job: jobView(await jobs.get(id)) });
+    res.json({ job: jobView(await jobFromFiles(p, req.files)) });
   } catch (e) {
     if (e instanceof pdf.UserError) return res.status(400).json({ error: e.message });
     log('upload error', e);
     res.status(500).json({ error: 'Could not read the file. Try a PDF or a photo.' });
   }
+});
+
+/** Combines files into one PDF and starts an order. Throws pdf.UserError for problems the customer can fix. */
+async function jobFromFiles(p, files) {
+  const doc = await pdf.combine(files);
+  const pages = doc.getPageCount();
+  if (pages > config.maxPagesPerOrder) throw new pdf.UserError(`Up to ${config.maxPagesPerOrder} pages per order. This has ${pages}.`);
+  const names = files.map((f) => f.originalname).join(', ').slice(0, 300);
+  const id = await jobs.create(p.id, names, pages);
+  await storage.put(id, 'source.pdf', Buffer.from(await doc.save()));
+  return jobs.get(id);
+}
+
+// ── Google Drive links ──
+// The server downloads the file itself, so big PDFs work even where phone uploads are limited.
+// Only Google's own download addresses are ever fetched.
+const DRIVE_MAX_BYTES = 40 * 1024 * 1024;
+function driveTarget(raw) {
+  let u;
+  try { u = new URL(String(raw || '').trim()); } catch { return null; }
+  if (u.protocol !== 'https:' || !/^(drive|docs)\.google\.com$/.test(u.hostname)) return null;
+  if (/\/folders\//.test(u.pathname)) return { error: 'That is a folder link. Open the file in Drive and share the link of the file itself.' };
+  const doc = u.pathname.match(/^\/(document|spreadsheets|presentation)\/d\/([\w-]{10,})/);
+  if (doc) {
+    const [, kind, id] = doc;
+    return {
+      url: kind === 'presentation' ? `https://docs.google.com/presentation/d/${id}/export/pdf` : `https://docs.google.com/${kind}/d/${id}/export?format=pdf`,
+      name: { document: 'Google Doc', spreadsheets: 'Google Sheet', presentation: 'Google Slides' }[kind] + '.pdf',
+    };
+  }
+  const id = u.pathname.match(/\/file\/d\/([\w-]{10,})/)?.[1] || u.searchParams.get('id');
+  if (!id || !/^[\w-]{10,}$/.test(id)) return null;
+  return { url: `https://drive.usercontent.google.com/download?id=${id}&export=download&confirm=t`, name: 'Drive file' };
+}
+
+async function fetchDrive(target) {
+  const notShared = 'Could not open this Drive file. In Drive tap Share → General access → "Anyone with the link", then try again.';
+  let res;
+  try {
+    res = await fetch(target.url, { redirect: 'follow', signal: AbortSignal.timeout(25_000) });
+  } catch {
+    throw new pdf.UserError('Google Drive did not answer. Please try again.');
+  }
+  if (!res.ok || /text\/html/i.test(res.headers.get('content-type') || '')) throw new pdf.UserError(notShared);
+  if (Number(res.headers.get('content-length')) > DRIVE_MAX_BYTES) throw new pdf.UserError('This Drive file is larger than 40 MB.');
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of res.body) {
+    size += chunk.length;
+    if (size > DRIVE_MAX_BYTES) throw new pdf.UserError('This Drive file is larger than 40 MB.');
+    chunks.push(chunk);
+  }
+  const cd = res.headers.get('content-disposition') || '';
+  const star = cd.match(/filename\*=UTF-8''([^;]+)/i)?.[1];
+  let name = target.name;
+  try { name = star ? decodeURIComponent(star) : cd.match(/filename="([^"]+)"/i)?.[1] || name; } catch {}
+  return { buffer: Buffer.concat(chunks), originalname: name.slice(0, 120) };
+}
+
+router.post('/api/printers/:id/jobs-from-link', rateLimit, express.json(), async (req, res) => {
+  const p = await printers.get(String(req.params.id));
+  if (!p || !p.enabled) return res.status(404).json({ error: 'This printer QR is not active.' });
+  const target = driveTarget(req.body?.url);
+  if (!target) return res.status(400).json({ error: 'Paste a Google Drive or Google Docs link (it starts with https://drive.google.com or https://docs.google.com).' });
+  if (target.error) return res.status(400).json({ error: target.error });
+  try {
+    const file = await fetchDrive(target);
+    res.json({ job: jobView(await jobFromFiles(p, [file])) });
+  } catch (e) {
+    if (e instanceof pdf.UserError) return res.status(400).json({ error: e.message });
+    log('drive link error', e);
+    res.status(500).json({ error: 'Could not read the file from Drive.' });
+  }
+});
+
+// ── Install as an app + "Share to print" from WhatsApp, Files, Gallery (Android) ──
+router.get('/p/:id/manifest.webmanifest', async (req, res) => {
+  const p = await printers.get(String(req.params.id));
+  if (!p || !p.enabled) return res.status(404).end();
+  const base = `/p/${encodeURIComponent(p.id)}`;
+  res.type('application/manifest+json').send(JSON.stringify({
+    id: base, name: `${config.shopName} · ${p.name}`, short_name: 'Print',
+    description: 'Send a file to the printer and collect it.',
+    start_url: base, scope: base, display: 'standalone',
+    background_color: '#f1f5f9', theme_color: '#0f172a',
+    icons: [
+      { src: '/icon-192.png', sizes: '192x192', type: 'image/png', purpose: 'any maskable' },
+      { src: '/icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'any maskable' },
+    ],
+    share_target: {
+      action: `${base}/share`, method: 'POST', enctype: 'multipart/form-data',
+      params: { title: 'title', text: 'text', url: 'url', files: [{ name: 'files', accept: ['application/pdf', 'image/*', '.pdf', '.jpg', '.jpeg', '.png'] }] },
+    },
+  }));
+});
+
+// Normally the page's service worker takes shared files. If it isn't running yet, the server takes them.
+router.post('/p/:id/share', rateLimit, (req, res, next) => {
+  upload.array('files', 10)(req, res, (err) => (err ? res.redirect(303, `/p/${encodeURIComponent(req.params.id)}?share=failed`) : next()));
+}, async (req, res) => {
+  const back = `/p/${encodeURIComponent(req.params.id)}`;
+  const p = await printers.get(String(req.params.id));
+  if (!p || !p.enabled) return res.redirect(303, back);
+  try {
+    if (req.files?.length) return res.redirect(303, `${back}?job=${(await jobFromFiles(p, req.files)).id}`);
+    const target = driveTarget(String(`${req.body?.url || ''} ${req.body?.text || ''}`).match(/https:\/\/\S+/)?.[0]);
+    if (target && !target.error) return res.redirect(303, `${back}?job=${(await jobFromFiles(p, [await fetchDrive(target)])).id}`);
+  } catch (e) {
+    if (!(e instanceof pdf.UserError)) log('share error', e);
+  }
+  res.redirect(303, `${back}?share=failed`);
 });
 
 const MODES = ['document', 'small', 'idcard', 'photo'];
@@ -127,7 +231,7 @@ router.post('/api/jobs/:id/quote', express.json(), async (req, res) => {
     if (!source) return res.status(410).json({ error: 'This upload has expired. Please upload again.' });
     const out = await pdf.layout(source, j.source_pages, { mode, pages: req.body.pages, ...options });
     await storage.put(j.id, 'print.pdf', out.bytes);
-    const amount = out.sheets * copies * printers.rate(p, mode, color);
+    const amount = p.free ? 0 : out.sheets * copies * printers.rate(p, mode, color);
     await jobs.set(j.id, {
       state: 'quoted', mode, options_json: JSON.stringify(options), pages_spec: String(req.body.pages || 'all').slice(0, 100),
       print_pages: out.sheets, copies, color: color ? 1 : 0, amount, quote_amount: amount, pay_method: '',
@@ -147,6 +251,12 @@ router.post('/api/jobs/:id/order', async (req, res) => {
   const p = await printers.get(j.printer_id);
   if (!printers.canPrint(p)) {
     return res.status(409).json({ error: 'The printer is not available right now (offline or out of paper). Please ask at the counter.' });
+  }
+  // Free kiosk printer: no payment at all.
+  if (p.free) {
+    await jobs.set(j.id, { state: 'awaiting_payment', pay_method: 'free', order_id: `free_${j.id}`, amount: 0 });
+    await markPaid(await jobs.get(j.id), `free_${Date.now()}`);
+    return res.json({ free: true, job: jobView(await jobs.get(j.id)) });
   }
   if (j.amount < 100) return res.status(400).json({ error: 'The minimum online payment is ₹1.' });
 

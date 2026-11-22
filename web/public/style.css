@@ -126,4 +126,33 @@ a.btn { text-decoration: none; text-align: center; }
 .refund label { font-size: 14px; font-weight: 700; }
 .foot { color: var(--muted); font-size: 12.5px; text-align: center; padding: 8px 12px; }
 
+/* Step 1: camera + files */
+.pick { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.pick .drop { position: relative; padding: 20px 10px; }
+.files .f-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 1; }
+.files .f-act { display: flex; gap: 6px; align-items: center; flex: none; }
+.files .f-act .mini { padding: 4px 9px; font-size: 13px; }
+.files span.f-size { color: var(--muted); }
+.more { margin-top: 14px; font-size: 14px; }
+.more summary { cursor: pointer; color: var(--accent); font-weight: 650; }
+.more .btn { margin-top: 10px; padding: 12px; font-size: 15px; }
+.install { display: flex; gap: 12px; align-items: center; margin-top: 14px; background: #ecfdf5; color: #065f46; border-radius: 12px; padding: 12px 14px; font-size: 13.5px; }
+.install .mini { flex: none; }
+
+/* Crop & straighten editor */
+.editor { position: fixed; inset: 0; z-index: 50; background: #0b1120; color: #fff; display: flex; flex-direction: column; }
+.ed-head { padding: 14px 16px 6px; display: flex; flex-direction: column; gap: 2px; }
+.ed-head span { color: #94a3b8; font-size: 13.5px; }
+.ed-stage { flex: 1; min-height: 0; display: grid; place-items: center; touch-action: none; user-select: none; -webkit-user-select: none; }
+.ed-frame { position: relative; line-height: 0; }
+.ed-frame svg { position: absolute; inset: 0; overflow: visible; }
+.ed-frame circle.on { fill: rgba(96,165,250,.6); }
+.ed-tools { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; padding: 8px 16px; }
+.ed-tools .mini { background: #1e293b; color: #fff; border-color: #334155; }
+.ed-tools .chips button { background: #1e293b; color: #fff; border-color: #334155; padding: 6px 12px; }
+.ed-tools .chips button.on { background: var(--accent); border-color: var(--accent); }
+.ed-actions { display: grid; grid-template-columns: 1fr 2fr; gap: 10px; padding: 6px 16px calc(14px + env(safe-area-inset-bottom)); }
+.ed-actions .btn { margin-top: 0; }
+.ed-actions .btn.ghost { background: #1e293b; color: #fff; }
+
 @media (prefers-reduced-motion: reduce) { .st-ico.busy svg { animation: none; } }

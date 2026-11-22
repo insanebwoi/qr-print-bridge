@@ -52,7 +52,7 @@ button,.btn{font:inherit;font-weight:650;padding:7px 12px;border-radius:8px;bord
 button.gray,.btn.gray{background:#e2e8f0;color:var(--ink)}.grid{display:flex;flex-wrap:wrap;gap:8px;align-items:end}.grid label{display:flex;flex-direction:column;font-size:13px;color:var(--muted);gap:3px}
 code,.key{font-family:ui-monospace,Menlo,monospace;background:#eef2ff;padding:2px 6px;border-radius:6px;word-break:break-all}
 .notice{background:#fef3c7;border-radius:10px;padding:12px 14px;margin:14px 0}.notice.test{background:#fee2e2;color:#991b1b}
-.tag{background:#fee2e2;color:#991b1b;font-size:11px;font-weight:800;padding:2px 6px;border-radius:6px}
+.tag{background:#fee2e2;color:#991b1b;font-size:11px;font-weight:800;padding:2px 6px;border-radius:6px}.tag.free{background:#dcfce7;color:#166534}
 </style></head><body><div class="wrap">${body}</div></body></html>`;
 }
 
@@ -92,6 +92,7 @@ router.get('/admin', async (req, res) => {
   const recent = await jobs.recent(100);
   const upiHtml = await upiSection();
   const testUntil = await testModeUntil();
+  const freeToday = await jobs.freeSince(startOfDay.getTime());
 
   const warnings = [];
   if (!config.paymentsConfigured && !testUntil) {
@@ -113,7 +114,7 @@ router.get('/admin', async (req, res) => {
       : p.ready ? '<span class="ok">Ready</span>'
       : `<span class="bad">${esc((st.reasons || []).join(', ') || st.error || 'Not ready')}</span>`;
     return `<tr>
-      <td><b>${esc(p.name)}</b><br><span class="muted">${esc(p.location)}</span><br><code>${esc(p.id)}</code></td>
+      <td><b>${esc(p.name)}</b>${p.free ? ' <span class="tag free">FREE</span>' : ''}<br><span class="muted">${esc(p.location)}</span><br><code>${esc(p.id)}</code></td>
       <td>${status}<br><span class="muted">${ago(p.last_seen)}${st.printer ? ' · ' + esc(st.printer) : ''}</span></td>
       <td><form method="post" action="/admin/printers/${esc(p.id)}" class="grid">
         <input type="hidden" name="name" value="${esc(p.name)}"><input type="hidden" name="location" value="${esc(p.location)}">
@@ -122,6 +123,7 @@ router.get('/admin', async (req, res) => {
         <label title="0 = same as a normal page">ID card ₹/sheet<input name="idRate" size="4" value="${p.id_rate / 100}"></label>
         <label title="0 = same as a normal page">Photos ₹/sheet<input name="photoRate" size="4" value="${p.photo_rate / 100}"></label>
         <label>Colour<select name="hasColor"><option value="1"${p.has_color ? ' selected' : ''}>Yes</option><option value="0"${p.has_color ? '' : ' selected'}>No</option></select></label>
+        <label title="Free = kiosk mode, customers print without paying">Payment<select name="free"><option value="0"${p.free ? '' : ' selected'}>Paid</option><option value="1"${p.free ? ' selected' : ''}>Free (kiosk)</option></select></label>
         <label>Active<select name="enabled"><option value="1"${p.enabled ? ' selected' : ''}>Yes</option><option value="0"${p.enabled ? '' : ' selected'}>No</option></select></label>
         <button>Save</button></form></td>
       <td><a class="btn gray" href="/admin/printers/${esc(p.id)}/poster" target="_blank">QR poster</a>
@@ -135,7 +137,7 @@ router.get('/admin', async (req, res) => {
       <td>${new Date(j.created_at).toLocaleString('en-IN', { dateStyle: 'short', timeStyle: 'short' })}</td>
       <td><code>${esc(j.id)}</code></td><td>${esc(j.printer_id)}</td>
       <td>${{ small: 'Small · ', idcard: 'ID card · ', photo: 'Photos · ' }[j.mode] || ''}${j.print_pages} sheet × ${j.copies} ${j.color ? 'Colour' : 'B&amp;W'}</td><td>${rupees(j.amount)}</td>
-      <td class="${STATE_CLASS[j.state] || ''}">${['test', 'fake'].includes(j.pay_method) ? '<span class="tag">TEST</span> ' : ''}${esc(j.state)}${j.message ? `<br><span class="muted" style="white-space:normal">${esc(j.message)}</span>` : ''}</td>
+      <td class="${STATE_CLASS[j.state] || ''}">${['test', 'fake'].includes(j.pay_method) ? '<span class="tag">TEST</span> ' : j.pay_method === 'free' ? '<span class="tag free">FREE</span> ' : ''}${esc(j.state)}${j.message ? `<br><span class="muted" style="white-space:normal">${esc(j.message)}</span>` : ''}</td>
       <td>${canRefund ? `<form method="post" action="/admin/jobs/${esc(j.id)}/refund" class="inline" onsubmit="return confirm('Refund ${rupees(j.amount)} to the customer?')"><button class="gray">Refund</button></form>` : ''}</td>
     </tr>`;
   }).join('');
@@ -147,6 +149,7 @@ router.get('/admin', async (req, res) => {
     <div class="cards">
       <div class="card"><div class="muted">Today</div><div class="big">${rupees(today.total)}</div><div class="muted">${today.count} orders · ${today.sheets} pages</div></div>
       <div class="card"><div class="muted">This month</div><div class="big">${rupees(month.total)}</div><div class="muted">${month.count} orders · ${month.sheets} pages</div></div>
+      ${freeToday.count ? `<div class="card"><div class="muted">Free prints today</div><div class="big">${freeToday.count}</div><div class="muted">${freeToday.sheets} pages · not in earnings</div></div>` : ''}
       <div class="card"><div class="muted">Printers ready</div><div class="big">${list.filter(printers.canPrint).length} / ${list.length}</div></div>
     </div>
     <h2>Test mode</h2>
@@ -169,6 +172,7 @@ router.get('/admin', async (req, res) => {
       <label>ID card ₹/sheet<input name="idRate" size="4" value="20"></label>
       <label>Photos ₹/sheet<input name="photoRate" size="4" value="30"></label>
       <label>Colour<select name="hasColor"><option value="1">Yes</option><option value="0">No</option></select></label>
+      <label title="Free = kiosk mode, customers print without paying">Payment<select name="free"><option value="0">Paid</option><option value="1">Free (kiosk)</option></select></label>
       <button>Add printer</button>
     </form>
     ${upiHtml}
@@ -196,6 +200,7 @@ router.post('/admin/printers', async (req, res) => {
     name, location: String(req.body.location || '').trim().slice(0, 100),
     bwRate: toPaise(req.body.bw), colorRate: toPaise(req.body.color),
     idRate: toPaise(req.body.idRate), photoRate: toPaise(req.body.photoRate), hasColor: req.body.hasColor === '1',
+    free: req.body.free === '1',
   });
   log(`printer added ${printer.id}`);
   res.send(keyPage(printer, key, true));
@@ -208,7 +213,7 @@ router.post('/admin/printers/:id', async (req, res) => {
     name: String(req.body.name || p.name).slice(0, 60), location: String(req.body.location ?? p.location).slice(0, 100),
     bwRate: toPaise(req.body.bw), colorRate: toPaise(req.body.color),
     idRate: toPaise(req.body.idRate), photoRate: toPaise(req.body.photoRate),
-    hasColor: req.body.hasColor === '1', enabled: req.body.enabled === '1',
+    hasColor: req.body.hasColor === '1', enabled: req.body.enabled === '1', free: req.body.free === '1',
   });
   res.redirect('/admin');
 });
@@ -242,18 +247,18 @@ router.get('/admin/printers/:id/poster', async (req, res) => {
   </style></head><body>
   <button class="noprint" onclick="print()">Print poster</button>
   <div class="sheet">
-    <div class="k">Scan · Upload · Pay · Print</div>
+    <div class="k">${p.free ? 'Scan · Upload · Print' : 'Scan · Upload · Pay · Print'}</div>
     <h1>Print from your phone</h1>
     <p class="sub">${esc(p.name)}${p.location ? ' — ' + esc(p.location) : ''}</p>
     <div class="qr">${svg}</div>
-    <div class="steps"><span>1 Scan</span><span>2 Choose file</span><span>3 Pay</span><span>4 Collect</span></div>
-    <div class="price">B&amp;W ${rupees(p.bw_rate)} / page${p.has_color ? ` &nbsp;·&nbsp; Colour ${rupees(p.color_rate)} / page` : ''}</div>
+    <div class="steps">${p.free ? '<span>1 Scan</span><span>2 Choose file or take a photo</span><span>3 Collect</span>' : '<span>1 Scan</span><span>2 Choose file</span><span>3 Pay</span><span>4 Collect</span>'}</div>
+    <div class="price">${p.free ? 'Free printing' : `B&amp;W ${rupees(p.bw_rate)} / page${p.has_color ? ` &nbsp;·&nbsp; Colour ${rupees(p.color_rate)} / page` : ''}`}</div>
     <div class="types">
       <span>📄 Documents</span><span>🗒️ Small print (2–16 pages / sheet)</span>
-      <span>🪪 ID card front + back · ${rupees(printers.rate(p, 'idcard', true))}</span><span>🧑 Passport photos · ${rupees(printers.rate(p, 'photo', true))} / sheet</span>
+      <span>🪪 ID card front + back${p.free ? '' : ` · ${rupees(printers.rate(p, 'idcard', true))}`}</span><span>🧑 Passport photos${p.free ? '' : ` · ${rupees(printers.rate(p, 'photo', true))} / sheet`}</span><span>📷 Scan with camera</span>
     </div>
-    <p class="sub" style="margin-top:4mm">PDF, JPG or PNG · Pay by UPI or card · No app needed</p>
-    <div class="small">${esc(qrUrl(p.id))}<br>Your file is deleted as soon as it prints. If it doesn't print, you get a full refund automatically.</div>
+    <p class="sub" style="margin-top:4mm">PDF or photos · Google Drive links · Share from WhatsApp${p.free ? '' : ' · Pay by UPI'} · No app needed</p>
+    <div class="small">${esc(qrUrl(p.id))}<br>Your file is deleted as soon as it prints.${p.free ? '' : " If it doesn't print, you get a full refund automatically."}</div>
   </div></body></html>`);
 });
 

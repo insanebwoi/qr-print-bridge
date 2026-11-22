@@ -38,6 +38,7 @@ const SCHEMA = [
     id_rate     INTEGER NOT NULL DEFAULT 0,  -- paise per ID-card sheet; 0 = normal page rate
     photo_rate  INTEGER NOT NULL DEFAULT 0,  -- paise per passport-photo sheet; 0 = normal page rate
     has_color   INTEGER NOT NULL DEFAULT 1,
+    free        INTEGER NOT NULL DEFAULT 0,  -- 1 = kiosk: prints without payment
     enabled     INTEGER NOT NULL DEFAULT 1,
     last_seen   INTEGER,                   -- ms, last heartbeat
     ready       INTEGER NOT NULL DEFAULT 0,
@@ -98,6 +99,7 @@ const MIGRATIONS = [
   "ALTER TABLE jobs ADD COLUMN options_json TEXT NOT NULL DEFAULT '{}'",
   'ALTER TABLE printers ADD COLUMN id_rate INTEGER NOT NULL DEFAULT 0',
   'ALTER TABLE printers ADD COLUMN photo_rate INTEGER NOT NULL DEFAULT 0',
+  'ALTER TABLE printers ADD COLUMN free INTEGER NOT NULL DEFAULT 0',
 ];
 
 let ready = null;
@@ -126,12 +128,12 @@ const printers = {
   get: (id) => one('SELECT * FROM printers WHERE id = ?', [id]),
 
   /** Returns the printer and its bridge key. The key is shown once and only its hash is kept. */
-  async create({ name, location = '', bwRate, colorRate, idRate = 0, photoRate = 0, hasColor = true }) {
+  async create({ name, location = '', bwRate, colorRate, idRate = 0, photoRate = 0, hasColor = true, free = false }) {
     const base = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 20) || 'printer';
     const id = `${base}-${crypto.randomBytes(2).toString('hex')}`;
     const key = crypto.randomBytes(24).toString('base64url');
-    await run(`INSERT INTO printers (id, name, location, key_hash, bw_rate, color_rate, id_rate, photo_rate, has_color, created_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [id, name, location, hashKey(key), bwRate, colorRate, idRate, photoRate, hasColor ? 1 : 0, now()]);
+    await run(`INSERT INTO printers (id, name, location, key_hash, bw_rate, color_rate, id_rate, photo_rate, has_color, free, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [id, name, location, hashKey(key), bwRate, colorRate, idRate, photoRate, hasColor ? 1 : 0, free ? 1 : 0, now()]);
     return { printer: await printers.get(id), key };
   },
 
@@ -141,9 +143,9 @@ const printers = {
     return key;
   },
 
-  update: (id, { name, location, bwRate, colorRate, idRate = 0, photoRate = 0, hasColor, enabled }) =>
-    run('UPDATE printers SET name = ?, location = ?, bw_rate = ?, color_rate = ?, id_rate = ?, photo_rate = ?, has_color = ?, enabled = ? WHERE id = ?',
-      [name, location, bwRate, colorRate, idRate, photoRate, hasColor ? 1 : 0, enabled ? 1 : 0, id]),
+  update: (id, { name, location, bwRate, colorRate, idRate = 0, photoRate = 0, hasColor, enabled, free = false }) =>
+    run('UPDATE printers SET name = ?, location = ?, bw_rate = ?, color_rate = ?, id_rate = ?, photo_rate = ?, has_color = ?, enabled = ?, free = ? WHERE id = ?',
+      [name, location, bwRate, colorRate, idRate, photoRate, hasColor ? 1 : 0, enabled ? 1 : 0, free ? 1 : 0, id]),
 
   /** Price in paise for one printed sheet of this print type. */
   rate(p, mode, color) {
@@ -208,7 +210,9 @@ const jobs = {
   refundsOwed: () => all(`SELECT * FROM jobs WHERE state = 'refund_owed' ORDER BY updated_at DESC`),
 
   earningsSince: (ms) => one(`SELECT COUNT(*) AS count, COALESCE(SUM(amount), 0) AS total, COALESCE(SUM(print_pages * copies), 0) AS sheets
-                              FROM jobs WHERE state = 'done' AND paid_at >= ? AND pay_method NOT IN ('test', 'fake')`, [ms]),
+                              FROM jobs WHERE state = 'done' AND paid_at >= ? AND pay_method NOT IN ('test', 'fake', 'free')`, [ms]),
+  freeSince: (ms) => one(`SELECT COUNT(*) AS count, COALESCE(SUM(print_pages * copies), 0) AS sheets
+                          FROM jobs WHERE state = 'done' AND paid_at >= ? AND pay_method = 'free'`, [ms]),
 };
 
 const upiEvents = {
