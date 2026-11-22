@@ -139,3 +139,32 @@ test('install manifest offers "Share → Print", and a share without the service
   const empty = await fetch(`${base}/p/${printer.id}/share`, { method: 'POST', body: new FormData(), redirect: 'manual' });
   assert.match(empty.headers.get('location'), /share=failed/);
 });
+
+test('ink levels from the bridge show in admin, and refill counters reset', async () => {
+  await bridge('/api/bridge/heartbeat', {
+    printerReachable: true, ready: true, printer: 'EPSON L3150 Series', reasons: ['marker-supply-low-warning'],
+    markers: [
+      { name: 'Black ink', color: '#000000', type: 'ink', level: 64, low: 10 },
+      { name: 'Cyan ink', color: '#00FFFF', type: 'ink', level: 7, low: 10 },
+      { name: 'Magenta ink', color: 'magenta', type: 'ink', level: -3, low: 10 },
+    ],
+    formats: Array(500).fill('application/x-very-long-format-name'), // extra data is dropped, not cut mid-JSON
+  });
+  const st = JSON.parse((await printers.get(printer.id)).status_json);
+  assert.equal(st.markers.length, 3);
+  assert.equal(st.formats, undefined);
+
+  const auth = { Authorization: 'Basic ' + Buffer.from('a:secret').toString('base64') };
+  let html = await (await fetch(`${base}/admin`, { headers: auth })).text();
+  assert.match(html, /64%/);
+  assert.match(html, /class="ink low"/);      // cyan at 7 %
+  assert.match(html, /Pages since paper refill: <b>[1-9]/);
+
+  const r = await fetch(`${base}/admin/printers/${printer.id}/refilled`, {
+    method: 'POST', redirect: 'manual', headers: { ...auth, 'Content-Type': 'application/x-www-form-urlencoded' }, body: 'what=paper',
+  });
+  assert.equal(r.status, 302);
+  html = await (await fetch(`${base}/admin`, { headers: auth })).text();
+  assert.match(html, /Pages since paper refill: <b>0<\/b>/);
+  assert.match(html, /Pages since ink refill: <b>[1-9]/);
+});

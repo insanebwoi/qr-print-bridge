@@ -180,6 +180,9 @@ class MainActivity : Activity() {
             append("\nFormats: ${info.formats.joinToString()}")
             append("\nColour modes: ${info.colorModes.joinToString()}")
             if (info.reasons.isNotEmpty()) append("\nAlerts: ${info.reasons.joinToString()}")
+            append("\nInk: ")
+            append(if (info.markers.isEmpty()) "this printer does not report ink levels"
+                else info.markers.joinToString { "${it.name} ${if (it.level >= 0) "${it.level}%" else "unknown"}" })
         }
     }
 

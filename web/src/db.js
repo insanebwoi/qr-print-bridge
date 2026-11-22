@@ -123,6 +123,21 @@ const randomId = () => {
 };
 const placeholders = (n) => Array(n).fill('?').join(',');
 
+const str = (v, n) => String(v ?? '').slice(0, n);
+/** The parts of a bridge heartbeat worth keeping, size-limited so it always stays valid JSON. */
+function statusOf(b) {
+  return {
+    appVersion: str(b.appVersion, 20), printerReachable: Boolean(b.printerReachable), ready: Boolean(b.ready),
+    printer: str(b.printer, 100), state: Number(b.state) || 0, error: str(b.error, 300), stateMessage: str(b.stateMessage, 200),
+    reasons: (Array.isArray(b.reasons) ? b.reasons : []).slice(0, 20).map((r) => str(r, 60)),
+    markers: (Array.isArray(b.markers) ? b.markers : []).slice(0, 12).map((m) => ({
+      name: str(m?.name, 40), color: str(m?.color, 30), type: str(m?.type, 30),
+      level: Number.isFinite(Number(m?.level)) ? Math.trunc(Number(m.level)) : -2,
+      low: Number.isFinite(Number(m?.low)) ? Math.trunc(Number(m.low)) : 10,
+    })),
+  };
+}
+
 const printers = {
   all: () => all('SELECT * FROM printers ORDER BY created_at'),
   get: (id) => one('SELECT * FROM printers WHERE id = ?', [id]),
@@ -165,7 +180,7 @@ const printers = {
   },
 
   heartbeat: (id, body) => run('UPDATE printers SET last_seen = ?, ready = ?, status_json = ? WHERE id = ?',
-    [now(), body.ready && body.printerReachable ? 1 : 0, JSON.stringify(body).slice(0, 4000), id]),
+    [now(), body.ready && body.printerReachable ? 1 : 0, JSON.stringify(statusOf(body)), id]),
 
   isOnline: (p) => Boolean(p && p.last_seen && now() - p.last_seen < config.heartbeatTimeoutMs),
   canPrint: (p) => Boolean(p && p.enabled && printers.isOnline(p) && p.ready),
@@ -211,6 +226,9 @@ const jobs = {
 
   earningsSince: (ms) => one(`SELECT COUNT(*) AS count, COALESCE(SUM(amount), 0) AS total, COALESCE(SUM(print_pages * copies), 0) AS sheets
                               FROM jobs WHERE state = 'done' AND paid_at >= ? AND pay_method NOT IN ('test', 'fake', 'free')`, [ms]),
+  /** Sheets printed by one printer since a time (for "pages since paper/ink refill"). */
+  sheetsSince: async (printerId, ms) => (await one(`SELECT COALESCE(SUM(print_pages * copies), 0) AS n FROM jobs
+                              WHERE printer_id = ? AND state = 'done' AND updated_at >= ?`, [printerId, ms])).n,
   freeSince: (ms) => one(`SELECT COUNT(*) AS count, COALESCE(SUM(print_pages * copies), 0) AS sheets
                           FROM jobs WHERE state = 'done' AND paid_at >= ? AND pay_method = 'free'`, [ms]),
 };

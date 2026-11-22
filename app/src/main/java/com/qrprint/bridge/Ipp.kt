@@ -93,6 +93,7 @@ class IppResponse(val status: Int, val groups: List<Pair<Int, Map<String, List<A
     fun string(name: String): String? = attr(name).firstOrNull() as? String
     fun int(name: String): Int? = attr(name).firstOrNull() as? Int
     fun strings(name: String): List<String> = attr(name).filterIsInstance<String>()
+    fun ints(name: String): List<Int> = attr(name).filterIsInstance<Int>()
 
     companion object {
         fun parse(input: InputStream): IppResponse {
@@ -131,6 +132,9 @@ class IppResponse(val status: Int, val groups: List<Pair<Int, Map<String, List<A
     }
 }
 
+/** One ink tank / cartridge / toner. level is 0-100, or -1/-2/-3 when the printer can't tell. */
+data class Marker(val name: String, val color: String, val type: String, val level: Int, val low: Int)
+
 /** What the printer told us about itself. */
 data class PrinterInfo(
     val name: String,
@@ -140,6 +144,8 @@ data class PrinterInfo(
     val colorModes: List<String>,
     val rasterResolutions: List<String>,
     val maxCopies: Int,
+    val markers: List<Marker> = emptyList(),
+    val stateMessage: String = "",
 ) {
     /** Reasons that mean a job would not print right now. */
     val blockingReasons: List<String>
@@ -163,7 +169,9 @@ class IppClient(host: String, port: Int = 631, path: String = "ipp/print") {
             .string(IppTag.KEYWORD, "requested-attributes",
                 "printer-name", "printer-make-and-model", "printer-state", "printer-state-reasons",
                 "document-format-supported", "print-color-mode-supported",
-                "pwg-raster-document-resolution-supported", "copies-supported")
+                "pwg-raster-document-resolution-supported", "copies-supported",
+                "marker-names", "marker-colors", "marker-types", "marker-levels", "marker-low-levels",
+                "printer-state-message")
             .bytes()
         val res = send(req, null)
         if (!res.ok) throw IppException("Printer refused the status request (0x%04x)".format(res.status))
@@ -176,7 +184,27 @@ class IppClient(host: String, port: Int = 631, path: String = "ipp/print") {
             colorModes = res.strings("print-color-mode-supported"),
             rasterResolutions = res.strings("pwg-raster-document-resolution-supported"),
             maxCopies = when (copies) { is IntRange -> copies.last; is Int -> copies; else -> 1 },
+            markers = markers(res),
+            stateMessage = res.string("printer-state-message") ?: "",
         )
+    }
+
+    /** Ink levels, from the standard marker-* attributes (most network printers send them). */
+    private fun markers(res: IppResponse): List<Marker> {
+        val levels = res.ints("marker-levels")
+        val names = res.strings("marker-names")
+        val colors = res.strings("marker-colors")
+        val types = res.strings("marker-types")
+        val lows = res.ints("marker-low-levels")
+        return levels.indices.map { i ->
+            Marker(
+                name = names.getOrElse(i) { "Ink ${i + 1}" },
+                color = colors.getOrElse(i) { "" },
+                type = types.getOrElse(i) { "" },
+                level = levels[i],
+                low = lows.getOrElse(i) { 10 },
+            )
+        }
     }
 
     /** Sends one document; returns the printer's job id. */

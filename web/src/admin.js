@@ -2,7 +2,7 @@ const crypto = require('crypto');
 const express = require('express');
 const QRCode = require('qrcode');
 const config = require('./config');
-const { printers, jobs, upiEvents } = require('./db');
+const { printers, jobs, upiEvents, meta } = require('./db');
 const { failAndRefund, log, testModeUntil, setTestMode } = require('./lifecycle');
 
 const router = express.Router();
@@ -53,7 +53,32 @@ button.gray,.btn.gray{background:#e2e8f0;color:var(--ink)}.grid{display:flex;fle
 code,.key{font-family:ui-monospace,Menlo,monospace;background:#eef2ff;padding:2px 6px;border-radius:6px;word-break:break-all}
 .notice{background:#fef3c7;border-radius:10px;padding:12px 14px;margin:14px 0}.notice.test{background:#fee2e2;color:#991b1b}
 .tag{background:#fee2e2;color:#991b1b;font-size:11px;font-weight:800;padding:2px 6px;border-radius:6px}.tag.free{background:#dcfce7;color:#166534}
+.small{font-size:12.5px}.inks{margin-top:8px;display:grid;gap:4px;min-width:200px}.ink{display:grid;grid-template-columns:62px 1fr 38px;gap:6px;align-items:center;font-size:12.5px}
+.ink-n{overflow:hidden;text-overflow:ellipsis;color:var(--muted)}.ink-bar{height:9px;background:#e2e8f0;border-radius:5px;overflow:hidden}.ink-bar i{display:block;height:100%}
+.ink.low .ink-v,.ink.low .ink-n{color:var(--bad);font-weight:700}.counter{margin-top:6px;font-size:13px}button.mini{padding:3px 8px;font-size:12px}
 </style></head><body><div class="wrap">${body}</div></body></html>`;
+}
+
+// Ink colours by name, for printers that don't send a colour code.
+const INK = { black: '#111827', cyan: '#06b6d4', magenta: '#d946ef', yellow: '#eab308', photo: '#374151', grey: '#6b7280', gray: '#6b7280' };
+function inkColor(m) {
+  const code = (m.color || '').match(/#[0-9a-f]{6}/i)?.[0];
+  if (code) return code;
+  const k = Object.keys(INK).find((c) => `${m.name} ${m.color}`.toLowerCase().includes(c));
+  return k ? INK[k] : '#64748b';
+}
+/** Ink bars from the printer's own report (marker-levels). */
+function inkHtml(st) {
+  const ms = st.markers || [];
+  if (!ms.length) return st.printer ? '<div class="muted small">Ink: not reported by this printer — use the page counter</div>' : '';
+  return `<div class="inks">${ms.map((m) => {
+    const known = m.level >= 0;
+    const pct = known ? Math.min(100, m.level) : 0;
+    const low = known && m.level <= Math.max(m.low, 5);
+    const label = known ? `${m.level}%` : m.level === -3 ? 'OK' : '?';
+    return `<div class="ink${low ? ' low' : ''}" title="${esc(m.name)}"><span class="ink-n">${esc(m.name.replace(/\s*(ink|cartridge|bottle|tank)\s*/gi, ' ').trim() || m.name)}</span>
+      <span class="ink-bar"><i style="width:${pct}%;background:${inkColor(m)}"></i></span><span class="ink-v">${label}</span></div>`;
+  }).join('')}</div>`;
 }
 
 const STATE_CLASS = { done: 'ok', failed: 'bad', refunded: 'bad', refund_failed: 'bad', refund_owed: 'bad', stuck: 'bad' };
@@ -106,7 +131,19 @@ router.get('/admin', async (req, res) => {
   }
   if (config.paymentMode === 'razorpay' && config.paymentsConfigured && !config.razorpay.webhookSecret) warnings.push('Razorpay webhook secret not set. Payments still work, but a customer who closes the page mid-payment may need a manual check.');
 
+  const counters = {};
+  for (const p of list) {
+    const paperAt = Number(await meta.get(`paper_reset_${p.id}`)) || p.created_at;
+    const inkAt = Number(await meta.get(`ink_reset_${p.id}`)) || p.created_at;
+    counters[p.id] = {
+      paper: await jobs.sheetsSince(p.id, paperAt), paperAt,
+      ink: await jobs.sheetsSince(p.id, inkAt), inkAt,
+    };
+  }
+  const day = (ms) => new Date(ms).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', timeZone: 'Asia/Kolkata' });
+
   const printerRows = list.map((p) => {
+    const c = counters[p.id];
     const st = JSON.parse(p.status_json || '{}');
     const online = printers.isOnline(p);
     const status = !p.enabled ? '<span class="muted">Disabled</span>'
@@ -115,7 +152,12 @@ router.get('/admin', async (req, res) => {
       : `<span class="bad">${esc((st.reasons || []).join(', ') || st.error || 'Not ready')}</span>`;
     return `<tr>
       <td><b>${esc(p.name)}</b>${p.free ? ' <span class="tag free">FREE</span>' : ''}<br><span class="muted">${esc(p.location)}</span><br><code>${esc(p.id)}</code></td>
-      <td>${status}<br><span class="muted">${ago(p.last_seen)}${st.printer ? ' · ' + esc(st.printer) : ''}</span></td>
+      <td>${status}<br><span class="muted">${ago(p.last_seen)}${st.printer ? ' · ' + esc(st.printer) : ''}</span>
+        ${inkHtml(st)}
+        <div class="counter">Pages since paper refill: <b>${c.paper}</b> <span class="muted">(${day(c.paperAt)})</span>
+          <form method="post" action="/admin/printers/${esc(p.id)}/refilled" class="inline"><input type="hidden" name="what" value="paper"><button class="gray mini">Paper refilled</button></form></div>
+        <div class="counter">Pages since ink refill: <b>${c.ink}</b> <span class="muted">(${day(c.inkAt)})</span>
+          <form method="post" action="/admin/printers/${esc(p.id)}/refilled" class="inline"><input type="hidden" name="what" value="ink"><button class="gray mini">Ink refilled</button></form></div></td>
       <td><form method="post" action="/admin/printers/${esc(p.id)}" class="grid">
         <input type="hidden" name="name" value="${esc(p.name)}"><input type="hidden" name="location" value="${esc(p.location)}">
         <label>B&amp;W ₹/page<input name="bw" size="4" value="${p.bw_rate / 100}"></label>
@@ -260,6 +302,13 @@ router.get('/admin/printers/:id/poster', async (req, res) => {
     <p class="sub" style="margin-top:4mm">PDF or photos · Google Drive links · Share from WhatsApp${p.free ? '' : ' · Pay by UPI'} · No app needed</p>
     <div class="small">${esc(qrUrl(p.id))}<br>Your file is deleted as soon as it prints.${p.free ? '' : " If it doesn't print, you get a full refund automatically."}</div>
   </div></body></html>`);
+});
+
+router.post('/admin/printers/:id/refilled', async (req, res) => {
+  const p = await printers.get(String(req.params.id));
+  const what = req.body.what === 'ink' ? 'ink' : 'paper';
+  if (p) { await meta.set(`${what}_reset_${p.id}`, Date.now()); log(`${what} refilled on ${p.id}`); }
+  res.redirect('/admin');
 });
 
 router.post('/admin/test-mode', async (req, res) => {

@@ -114,12 +114,17 @@ class ServerClient(private val settings: Settings) {
                 .put("state", info.state)
                 .put("reasons", JSONArray(info.reasons))
                 .put("formats", JSONArray(info.formats))
+                .put("stateMessage", info.stateMessage)
+                .put("markers", JSONArray(info.markers.map {
+                    JSONObject().put("name", it.name).put("color", it.color).put("type", it.type)
+                        .put("level", it.level).put("low", it.low)
+                }))
         }
         if (error != null) body.put("error", error)
         postJson("/api/bridge/heartbeat", body)
     }
 }
 
-object BuildConfigVersion { const val NAME = "0.1.0" }
+object BuildConfigVersion { const val NAME = "0.2.0" }
 
 class ServerException(message: String) : Exception(message)
