@@ -52,59 +52,313 @@ window.Scan = (() => {
     return toFile(toCanvas(await decode(file), MAX_SIDE), file.name);
   }
 
-  // ── Page detection: bright paper on a darker background ──
+  // ── Page / card detection ──
+  // Several guesses are made and the most page-like one wins:
+  //  1. edges (colour + brightness) that close around an object — works on light tables too,
+  //  2. the largest bright area (white paper on a darker table).
+  // Each guess becomes a 4-sided shape whose sides are fitted to the straight parts of the outline,
+  // so rounded card corners and fingers on the edge don't pull the corners in.
+  const DETECT_SIDE = 360;
+
   function detect(canvas) {
-    const S = 240;
-    const s = S / Math.max(canvas.width, canvas.height);
+    const s = Math.min(1, DETECT_SIDE / Math.max(canvas.width, canvas.height));
     const w = Math.max(8, Math.round(canvas.width * s)), h = Math.max(8, Math.round(canvas.height * s));
     const c = document.createElement('canvas'); c.width = w; c.height = h;
     const ctx = c.getContext('2d', { willReadFrequently: true });
-    ctx.filter = 'blur(1.5px)';
+    ctx.filter = 'blur(1px)';
     ctx.drawImage(canvas, 0, 0, w, h);
-    const d = ctx.getImageData(0, 0, w, h).data;
-    const g = new Uint8Array(w * h);
+    const q = detectRGBA(ctx.getImageData(0, 0, w, h).data, w, h);
+    if (!q) return null;
+    const kx = canvas.width / w, ky = canvas.height / h;
+    return q.map(([x, y]) => [Math.min(canvas.width, Math.max(0, x * kx)), Math.min(canvas.height, Math.max(0, y * ky))]);
+  }
+
+  function detectRGBA(d, w, h) {
+    const N = w * h;
+    const g = new Float32Array(N);
+    for (let i = 0; i < N; i++) g[i] = d[i * 4] * 0.299 + d[i * 4 + 1] * 0.587 + d[i * 4 + 2] * 0.114;
+
+    // Edge strength: the strongest Sobel response of R, G or B, so colour-only borders count.
+    const mag = new Float32Array(N);
+    for (let y = 1; y < h - 1; y++) {
+      for (let x = 1; x < w - 1; x++) {
+        let m = 0;
+        for (let k = 0; k < 3; k++) {
+          const at = (xx, yy) => d[(yy * w + xx) * 4 + k];
+          const gx = at(x + 1, y - 1) + 2 * at(x + 1, y) + at(x + 1, y + 1) - at(x - 1, y - 1) - 2 * at(x - 1, y) - at(x - 1, y + 1);
+          const gy = at(x - 1, y + 1) + 2 * at(x, y + 1) + at(x + 1, y + 1) - at(x - 1, y - 1) - 2 * at(x, y - 1) - at(x + 1, y - 1);
+          const v = gx * gx + gy * gy; if (v > m) m = v;
+        }
+        mag[y * w + x] = Math.sqrt(m);
+      }
+    }
+    const sorted = Float32Array.from(mag).sort();
+    const pctOf = (p) => sorted[Math.min(N - 1, Math.floor(N * p))];
+
+    const masks = [];
+    for (const p of [0.85, 0.9, 0.95, 0.98]) {
+      const t = Math.max(48, pctOf(p));
+      let edge = new Uint8Array(N);
+      for (let i = 0; i < N; i++) edge[i] = mag[i] > t ? 1 : 0;
+      for (const r of [1, 2]) {
+        const closed = dilate(edge, w, h, r);
+        masks.push(erode(enclosed(closed, w, h), w, h, r));
+      }
+    }
+    // Bright paper on a darker background (Otsu threshold).
+    const th = otsu(g);
+    const bright = new Uint8Array(N);
+    for (let i = 0; i < N; i++) bright[i] = g[i] > th ? 1 : 0;
+    masks.push(bright);
+
+    const cands = [];
+    const R = Math.round(Math.min(w, h) * 0.11); // trims fingers and other things poking into the shape
+    for (const m of masks) {
+      const comp = largestComponent(m, w, h);
+      if (!comp) continue;
+      const filled = fillHoles(comp.mask, w, h);
+      const cand = quadFromMask(filled, w, h);
+      if (cand) cands.push(cand);
+      const opened = largestComponent(boxDilate(boxErode(filled, w, h, R), w, h, R), w, h);
+      const cand2 = opened && quadFromMask(opened.mask, w, h, filled);
+      if (cand2) cands.push(cand2);
+    }
+    // A real page or card has a visible edge along its sides; a shape drawn through plain table doesn't.
+    const strong = Math.max(30, pctOf(0.9));
+    const support = (quad) => {
+      let hit = 0, total = 0;
+      for (let sd = 0; sd < 4; sd++) {
+        const a = quad[sd], b = quad[(sd + 1) % 4];
+        const len = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1, nx = -(b[1] - a[1]) / len, ny = (b[0] - a[0]) / len;
+        for (let k = 1; k < 40; k++) {
+          const t = 0.1 + 0.8 * k / 40;
+          const x0 = a[0] + (b[0] - a[0]) * t, y0 = a[1] + (b[1] - a[1]) * t;
+          let m = 0;
+          for (let o = -3; o <= 3; o++) {
+            const x = Math.round(x0 + nx * o), y = Math.round(y0 + ny * o);
+            if (x > 0 && y > 0 && x < w - 1 && y < h - 1 && mag[y * w + x] > m) m = mag[y * w + x];
+          }
+          total++; if (m > strong) hit++;
+        }
+      }
+      return hit / total;
+    };
+    for (const c of cands) c.score *= Math.pow(support(c.quad), 2);
+    // A shape that several methods agree on is more trustworthy than one lucky high score.
+    const tol = Math.hypot(w, h) * 0.025;
+    const same = (a, b) => a.quad.every((p, i) => Math.hypot(p[0] - b.quad[i][0], p[1] - b.quad[i][1]) < tol);
+    // Near-identical results (e.g. two edge settings finding the same outline) count once.
+    const uniq = [];
+    for (const c of cands.sort((a, b) => b.score - a.score)) {
+      if (!uniq.some((u) => u.quad.every((p, i) => Math.hypot(p[0] - c.quad[i][0], p[1] - c.quad[i][1]) < 2))) uniq.push(c);
+    }
+    let best = null, bestV = 0;
+    for (const c of uniq) {
+      const agree = uniq.filter((o) => o !== c && same(c, o)).length;
+      const v = c.score * (1 + 0.35 * Math.min(agree, 4));
+      if (c.score > 0.15 && v > bestV) { bestV = v; best = c; }
+    }
+    return best ? best.quad : null;
+  }
+
+  function otsu(g) {
     const hist = new Uint32Array(256);
-    for (let i = 0; i < w * h; i++) { const v = (d[i * 4] * 77 + d[i * 4 + 1] * 150 + d[i * 4 + 2] * 29) >> 8; g[i] = v; hist[v]++; }
-    // Otsu threshold
+    for (let i = 0; i < g.length; i++) hist[g[i] | 0]++;
     let sum = 0; for (let i = 0; i < 256; i++) sum += i * hist[i];
     let sumB = 0, wB = 0, best = 0, th = 128;
     for (let t = 0; t < 256; t++) {
       wB += hist[t]; if (!wB) continue;
-      const wF = w * h - wB; if (!wF) break;
+      const wF = g.length - wB; if (!wF) break;
       sumB += t * hist[t];
       const between = wB * wF * (sumB / wB - (sum - sumB) / wF) ** 2;
       if (between > best) { best = between; th = t; }
     }
-    // Largest bright region
-    const seen = new Uint8Array(w * h);
-    const stack = new Int32Array(w * h);
-    let bestPix = null, bestN = 0;
-    for (let start = 0; start < w * h; start++) {
-      if (seen[start] || g[start] <= th) continue;
-      let top = 0, n = 0; stack[top++] = start; seen[start] = 1;
-      const pix = [];
-      while (top) {
-        const p = stack[--top]; pix.push(p); n++;
-        const x = p % w, y = (p / w) | 0;
-        if (x > 0 && !seen[p - 1] && g[p - 1] > th) { seen[p - 1] = 1; stack[top++] = p - 1; }
-        if (x < w - 1 && !seen[p + 1] && g[p + 1] > th) { seen[p + 1] = 1; stack[top++] = p + 1; }
-        if (y > 0 && !seen[p - w] && g[p - w] > th) { seen[p - w] = 1; stack[top++] = p - w; }
-        if (y < h - 1 && !seen[p + w] && g[p + w] > th) { seen[p + w] = 1; stack[top++] = p + w; }
+    return th;
+  }
+
+  function dilate(m, w, h, r) {
+    let a = m;
+    for (let k = 0; k < r; k++) {
+      const o = new Uint8Array(w * h);
+      for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+        const i = y * w + x;
+        o[i] = a[i] || (x > 0 && a[i - 1]) || (x < w - 1 && a[i + 1]) || (y > 0 && a[i - w]) || (y < h - 1 && a[i + w]) ? 1 : 0;
       }
-      if (n > bestN) { bestN = n; bestPix = pix; }
+      a = o;
     }
-    const share = bestN / (w * h);
-    if (!bestPix || share < 0.12 || share > 0.97) return null;
-    let tl, tr, br, bl, a = Infinity, b = -Infinity, c2 = -Infinity, e = Infinity;
-    for (const p of bestPix) {
-      const x = p % w, y = (p / w) | 0;
-      if (x + y < a) { a = x + y; tl = [x, y]; }
-      if (x + y > b) { b = x + y; br = [x, y]; }
-      if (x - y > c2) { c2 = x - y; tr = [x, y]; }
-      if (x - y < e) { e = x - y; bl = [x, y]; }
+    return a;
+  }
+  function erode(m, w, h, r) {
+    let a = m;
+    for (let k = 0; k < r; k++) {
+      const o = new Uint8Array(w * h);
+      for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+        const i = y * w + x;
+        o[i] = a[i] && (x === 0 || a[i - 1]) && (x === w - 1 || a[i + 1]) && (y === 0 || a[i - w]) && (y === h - 1 || a[i + w]) ? 1 : 0;
+      }
+      a = o;
     }
-    const k = canvas.width / w;
-    return [tl, tr, br, bl].map(([x, y]) => [Math.min(canvas.width, (x + 0.5) * k), Math.min(canvas.height, (y + 0.5) * k)]);
+    return a;
+  }
+
+  // Square-window erosion / dilation with prefix sums, so the window size doesn't slow it down.
+  function boxPass(m, w, h, r, keepIfAll) {
+    const tmp = new Uint8Array(w * h), out = new Uint8Array(w * h);
+    const pre = new Int32Array(Math.max(w, h) + 1);
+    for (let y = 0; y < h; y++) {
+      const row = y * w;
+      for (let x = 0; x < w; x++) pre[x + 1] = pre[x] + m[row + x];
+      for (let x = 0; x < w; x++) {
+        const lo = x - r < 0 ? 0 : x - r, hi = x + r + 1 > w ? w : x + r + 1, c = pre[hi] - pre[lo];
+        tmp[row + x] = keepIfAll ? (c === hi - lo ? 1 : 0) : (c > 0 ? 1 : 0);
+      }
+    }
+    for (let x = 0; x < w; x++) {
+      for (let y = 0; y < h; y++) pre[y + 1] = pre[y] + tmp[y * w + x];
+      for (let y = 0; y < h; y++) {
+        const lo = y - r < 0 ? 0 : y - r, hi = y + r + 1 > h ? h : y + r + 1, c = pre[hi] - pre[lo];
+        out[y * w + x] = keepIfAll ? (c === hi - lo ? 1 : 0) : (c > 0 ? 1 : 0);
+      }
+    }
+    return out;
+  }
+  const boxErode = (m, w, h, r) => boxPass(m, w, h, r, true);
+  const boxDilate = (m, w, h, r) => boxPass(m, w, h, r, false);
+
+  /** Pixels that can't be reached from the photo's border without crossing a wall pixel. */
+  function enclosed(wall, w, h) {
+    const N = w * h, out = new Uint8Array(N).fill(1), stack = new Int32Array(N);
+    let top = 0;
+    const push = (i) => { if (out[i] && !wall[i]) { out[i] = 0; stack[top++] = i; } };
+    for (let x = 0; x < w; x++) { push(x); push((h - 1) * w + x); }
+    for (let y = 0; y < h; y++) { push(y * w); push(y * w + w - 1); }
+    while (top) {
+      const i = stack[--top], x = i % w;
+      if (x > 0) push(i - 1); if (x < w - 1) push(i + 1);
+      if (i >= w) push(i - w); if (i < N - w) push(i + w);
+    }
+    return out;
+  }
+  const fillHoles = (m, w, h) => enclosed(m, w, h);
+
+  function largestComponent(m, w, h) {
+    const N = w * h, seen = new Uint8Array(N), stack = new Int32Array(N);
+    let best = null, bestN = 0;
+    for (let s = 0; s < N; s++) {
+      if (!m[s] || seen[s]) continue;
+      const pix = []; let top = 0; stack[top++] = s; seen[s] = 1;
+      while (top) {
+        const i = stack[--top]; pix.push(i); const x = i % w;
+        if (x > 0 && m[i - 1] && !seen[i - 1]) { seen[i - 1] = 1; stack[top++] = i - 1; }
+        if (x < w - 1 && m[i + 1] && !seen[i + 1]) { seen[i + 1] = 1; stack[top++] = i + 1; }
+        if (i >= w && m[i - w] && !seen[i - w]) { seen[i - w] = 1; stack[top++] = i - w; }
+        if (i < N - w && m[i + w] && !seen[i + w]) { seen[i + w] = 1; stack[top++] = i + w; }
+      }
+      if (pix.length > bestN) { bestN = pix.length; best = pix; }
+    }
+    if (!best || bestN < N * 0.04) return null;
+    const mask = new Uint8Array(N); for (const i of best) mask[i] = 1;
+    return { mask, n: bestN };
+  }
+
+  function hull(pts) { // monotone chain, counter-clockwise in maths axes
+    pts.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+    const cross = (o, a, b) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+    const lo = [], up = [];
+    for (const p of pts) { while (lo.length >= 2 && cross(lo[lo.length - 2], lo[lo.length - 1], p) <= 0) lo.pop(); lo.push(p); }
+    for (let i = pts.length - 1; i >= 0; i--) { const p = pts[i]; while (up.length >= 2 && cross(up[up.length - 2], up[up.length - 1], p) <= 0) up.pop(); up.push(p); }
+    return lo.slice(0, -1).concat(up.slice(0, -1));
+  }
+  const polyArea = (q) => { let a = 0; for (let i = 0; i < q.length; i++) { const p = q[i], r = q[(i + 1) % q.length]; a += p[0] * r[1] - r[0] * p[1]; } return a / 2; };
+
+  /** Biggest 4-corner shape inside the hull, then each side refitted to the outline. */
+  const outline = (m, w, h) => {
+    const pts = [];
+    for (let i = 0; i < w * h; i++) {
+      if (!m[i]) continue;
+      const x = i % w, y = (i / w) | 0;
+      if (x === 0 || y === 0 || x === w - 1 || y === h - 1 || !m[i - 1] || !m[i + 1] || !m[i - w] || !m[i + w]) pts.push([x + 0.5, y + 0.5]);
+    }
+    return pts;
+  };
+
+  /** fitMask: the untrimmed shape whose straight sides the corners are fitted to (defaults to mask). */
+  function quadFromMask(mask, w, h, fitMask) {
+    const N = w * h; let area = 0;
+    for (let i = 0; i < N; i++) area += mask[i];
+    const edge = outline(mask, w, h);
+    const fitPts = fitMask ? outline(fitMask, w, h) : edge;
+    if (area < N * 0.04 || edge.length < 20) return null;
+    let H = hull(edge.slice());
+    if (H.length < 4) return null;
+    if (H.length > 90) { const step = H.length / 90; H = Array.from({ length: 90 }, (_, k) => H[Math.floor(k * step)]); }
+    const n = H.length, tri = (a, b, c) => Math.abs((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])) / 2;
+    let bestA = 0, bi = null;
+    for (let i = 0; i < n; i++) for (let k = i + 2; k < n; k++) {
+      let ja = 0, jb = -1, la = 0, lb = -1;
+      for (let j = i + 1; j < k; j++) { const t = tri(H[i], H[j], H[k]); if (t > ja) { ja = t; jb = j; } }
+      for (let l = k + 1; l < n + i; l++) { const t = tri(H[k], H[l % n], H[i]); if (t > la) { la = t; lb = l % n; } }
+      if (jb >= 0 && lb >= 0 && ja + la > bestA) { bestA = ja + la; bi = [i, jb, k, lb]; }
+    }
+    if (!bi) return null;
+    let quad = bi.map((i) => H[i]);
+    quad = refine(quad, fitPts, w, h, 0.07) || quad;
+    quad = refine(quad, fitPts, w, h, 0.02) || quad;
+
+    // Order: top-left, top-right, bottom-right, bottom-left (clockwise on screen).
+    if (polyArea(quad) < 0) quad.reverse();
+    let start = 0; quad.forEach((p, i) => { if (p[0] + p[1] < quad[start][0] + quad[start][1]) start = i; });
+    quad = quad.slice(start).concat(quad.slice(0, start));
+
+    const qa = Math.abs(polyArea(quad)), share = qa / N;
+    if (share < 0.06 || share > 0.985) return null;
+    for (let i = 0; i < 4; i++) { // every corner roughly square-ish (perspective allowed)
+      const a = quad[(i + 3) % 4], b = quad[i], c = quad[(i + 1) % 4];
+      const v1 = [a[0] - b[0], a[1] - b[1]], v2 = [c[0] - b[0], c[1] - b[1]];
+      const cos = (v1[0] * v2[0] + v1[1] * v2[1]) / (Math.hypot(...v1) * Math.hypot(...v2) || 1);
+      if (Math.abs(cos) > 0.62) return null; // outside ~52°–128°
+    }
+    const fit = Math.min(area / qa, qa / area);
+    // Corners hugging the photo's edge usually mean "the whole photo", not a page.
+    const mx = w * 0.04, my = h * 0.04;
+    const onBorder = quad.filter(([x, y]) => x < mx || y < my || x > w - mx || y > h - my).length;
+    if (onBorder >= 3) return null;
+    const score = Math.pow(fit, 8) * Math.sqrt(share) * (onBorder === 2 ? 0.35 : 1);
+    return { quad, score };
+  }
+
+  /** Fits a straight line to the outline points along each side and intersects neighbouring sides. */
+  function refine(quad, pts, w, h, tolShare) {
+    const lines = [];
+    for (let s = 0; s < 4; s++) {
+      const a = quad[s], b = quad[(s + 1) % 4];
+      const dx = b[0] - a[0], dy = b[1] - a[1], len = Math.hypot(dx, dy) || 1;
+      const ux = dx / len, uy = dy / len, tol = Math.max(2, len * tolShare);
+      const near = [];
+      for (const p of pts) {
+        const t = ((p[0] - a[0]) * ux + (p[1] - a[1]) * uy) / len;
+        if (t < 0.18 || t > 0.82) continue; // skip the corners (rounded on cards)
+        if (Math.abs((p[0] - a[0]) * uy - (p[1] - a[1]) * ux) <= tol) near.push(p);
+      }
+      if (near.length < 6) { lines.push({ p: a, u: [ux, uy] }); continue; }
+      let mx = 0, my = 0; for (const p of near) { mx += p[0]; my += p[1]; } mx /= near.length; my /= near.length;
+      let sxx = 0, sxy = 0, syy = 0;
+      for (const p of near) { const X = p[0] - mx, Y = p[1] - my; sxx += X * X; sxy += X * Y; syy += Y * Y; }
+      const ang = 0.5 * Math.atan2(2 * sxy, sxx - syy);
+      lines.push({ p: [mx, my], u: [Math.cos(ang), Math.sin(ang)] });
+    }
+    const out = [];
+    for (let s = 0; s < 4; s++) {
+      const L1 = lines[(s + 3) % 4], L2 = lines[s];
+      const den = L1.u[0] * L2.u[1] - L1.u[1] * L2.u[0];
+      if (Math.abs(den) < 0.2) return null;
+      const t = ((L2.p[0] - L1.p[0]) * L2.u[1] - (L2.p[1] - L1.p[1]) * L2.u[0]) / den;
+      const x = L1.p[0] + t * L1.u[0], y = L1.p[1] + t * L1.u[1];
+      if (x < -w * 0.03 || y < -h * 0.03 || x > w * 1.03 || y > h * 1.03) return null;
+      if (Math.hypot(x - quad[s][0], y - quad[s][1]) > Math.max(w, h) * 0.08) return null;
+      out.push([Math.min(w, Math.max(0, x)), Math.min(h, Math.max(0, y))]);
+    }
+    return out;
   }
 
   // ── Perspective straightening ──
@@ -336,5 +590,5 @@ window.Scan = (() => {
     });
   }
 
-  return { isImage, normalize, edit, decode };
+  return { isImage, normalize, edit, decode, detectRGBA };
 })();
