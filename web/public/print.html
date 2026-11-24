@@ -117,7 +117,11 @@
     </div>
 
     <div class="field" id="idField" hidden>
-      <div class="label">Cards on one sheet</div>
+      <div class="label">Sides</div>
+      <div class="chips" data-group="sides" id="sideChips">
+        <button type="button" class="on" data-v="both">Front + back side by side</button><button type="button" data-v="stacked">Back below front</button><button type="button" data-v="front">Front only</button>
+      </div>
+      <div class="label" style="margin-top:12px">Cards on one sheet</div>
       <div class="chips" data-group="cardsPerSheet">
         <button type="button" class="on" data-v="1">1 set</button><button type="button" data-v="2">2 sets</button><button type="button" data-v="4">4 sets</button>
       </div>
@@ -216,7 +220,7 @@
     <button type="button" class="mini" id="edFind">Find page</button>
     <button type="button" class="mini" id="edFull">Whole photo</button>
     <div class="chips" id="edFilter">
-      <button type="button" data-f="original" class="on">Original</button><button type="button" data-f="clean">Clean</button><button type="button" data-f="bw">B&amp;W</button>
+      <button type="button" data-f="original" class="on">Original</button><button type="button" data-f="enhance">Enhanced</button><button type="button" data-f="clean">Clean</button><button type="button" data-f="grey">Grey</button><button type="button" data-f="bw">B&amp;W</button>
     </div>
   </div>
   <div class="ed-actions"><button type="button" class="btn ghost" id="edCancel">Cancel</button><button type="button" class="btn" id="edDone">Use this</button></div>

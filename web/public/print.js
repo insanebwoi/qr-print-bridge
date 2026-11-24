@@ -68,7 +68,7 @@
       const size = document.createElement('span'); size.className = 'f-size'; size.textContent = (f.size / 1048576).toFixed(1) + ' MB';
       act.append(size);
       if (Scan.isImage(f)) {
-        const crop = document.createElement('button'); crop.type = 'button'; crop.className = 'mini'; crop.textContent = 'Crop';
+        const crop = document.createElement('button'); crop.type = 'button'; crop.className = 'mini'; crop.textContent = 'Edit';
         crop.addEventListener('click', async () => {
           try { const out = await Scan.edit(f); if (out) { files[i] = out; renderFiles(); } } catch (e) { alertBox(e.message, true); }
         });
@@ -165,7 +165,7 @@
   const findDriveLink = (text) => (String(text || '').match(/https:\/\/(?:drive|docs)\.google\.com\/\S+/) || [])[0];
 
   // ── Step 2: print type, options, live preview ──
-  const opts = { mode: 'document', perSheet: 4, cardsPerSheet: 1, photoSize: 'passport', photoCount: 8, turns: [0, 0], paper: 'a4', fit: 'fit', orient: 'auto', crops: {} };
+  const opts = { mode: 'document', perSheet: 4, cardsPerSheet: 1, sides: 'both', photoSize: 'passport', photoCount: 8, turns: [0, 0], paper: 'a4', fit: 'fit', orient: 'auto', crops: {} };
   const FIT_HINTS = {
     fit: '',
     fill: 'The page is enlarged to cover the whole sheet; anything that sticks out at the edges is cut off.',
@@ -214,9 +214,17 @@
     $('smallField').hidden = m !== 'small';
     $('idField').hidden = m !== 'idcard';
     $('photoField').hidden = m !== 'photo';
-    $('pagesLabel').textContent = m === 'idcard' ? 'Which pages are the front and back' : m === 'photo' ? 'Which photo' : 'Pages';
+    $('pagesLabel').textContent = m === 'idcard' ? (opts.sides === 'front' ? 'Which page is the front' : 'Which pages are the front and back') : m === 'photo' ? 'Which photo' : 'Pages';
     $('copiesLabel').textContent = m === 'idcard' || m === 'photo' ? 'Sheets' : 'Copies';
-    if (job) $('turnBack').disabled = job.sourcePages < 2;
+    const oneSide = !job || job.sourcePages < 2;
+    $('sideChips').querySelectorAll('button').forEach((b) => {
+      b.disabled = oneSide && b.dataset.v !== 'front';
+      b.classList.toggle('on', b.dataset.v === (oneSide ? 'front' : opts.sides));
+    });
+    $('turnBack').hidden = oneSide || opts.sides === 'front';
+    $('idField').querySelector('[data-group="cardsPerSheet"]').querySelectorAll('button').forEach((b) => {
+      const n = b.dataset.v; b.textContent = `${n} ${(oneSide || opts.sides === 'front') ? (n === '1' ? 'card' : 'cards') : (n === '1' ? 'set' : 'sets')}`;
+    });
     renderPhotoCounts();
   }
 
@@ -236,7 +244,7 @@
     opts[key] = /^\d+$/.test(b.dataset.v) ? Number(b.dataset.v) : b.dataset.v;
     g.querySelectorAll('button').forEach((x) => x.classList.toggle('on', x === b));
     if (key === 'photoSize') renderPhotoCounts();
-    if (key === 'fit') renderMode();
+    if (key === 'fit' || key === 'sides') renderMode();
     requestQuote();
   }));
 
@@ -260,7 +268,7 @@
   $('restartBtn').addEventListener('click', () => location.reload());
 
   function quoteBody() {
-    return { mode: opts.mode, pages: pagesValue(), copies, color, perSheet: opts.perSheet, cardsPerSheet: opts.cardsPerSheet,
+    return { mode: opts.mode, pages: pagesValue(), copies, color, perSheet: opts.perSheet, cardsPerSheet: opts.cardsPerSheet, sides: opts.sides,
       photoSize: opts.photoSize, photoCount: opts.photoCount, turns: opts.turns, paper: opts.paper, fit: opts.fit, orient: opts.orient, crops: opts.crops };
   }
 

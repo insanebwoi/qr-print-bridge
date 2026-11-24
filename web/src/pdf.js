@@ -279,23 +279,38 @@ const CARD = [85.6 * MM, 54 * MM];
  * Uses the first two chosen pages (photos or PDF pages); one page = front only.
  * setsPerSheet: 1, 2 or 4 copies of the card on one sheet.
  */
-async function layoutIdCard(sourceBytes, indexes, setsPerSheet, turns = [], paper = PAPERS.a4, crops = {}) {
+const CARD_SIDES = ['both', 'stacked', 'front'];
+
+/**
+ * ID cards at real size with cut lines. sides: both = front and back side by side,
+ * stacked = back below the front (fold or cut as a pair), front = front only.
+ */
+async function layoutIdCard(sourceBytes, indexes, setsPerSheet, turns = [], paper = PAPERS.a4, crops = {}, sides = 'both') {
   if (![1, 2, 4].includes(setsPerSheet)) throw new UserError('Choose 1, 2 or 4 cards per sheet.');
-  const sides = indexes.slice(0, 2);
-  const { out, embedded, rotations } = await load(sourceBytes, sides, crops);
+  if (!CARD_SIDES.includes(sides)) sides = 'both';
+  const { out, embedded, rotations } = await load(sourceBytes, indexes.slice(0, sides === 'front' ? 1 : 2), crops);
   const [SW, SH] = paper.size;
   const sheet = out.addPage([SW, SH]);
   const [cw, ch] = CARD;
-  const gapX = 10 * MM, gapY = 9 * MM;
-  const rowW = embedded.length === 2 ? 2 * cw + gapX : cw;
-  if (rowW > SW - 10 * MM || setsPerSheet * (ch + gapY) > SH - 30 * MM) throw new UserError(`That many cards don't fit on ${paper.label}. Choose fewer.`);
-  const x0 = (SW - rowW) / 2;
+  const gapX = 10 * MM, gapY = 9 * MM, pairGap = 4 * MM;
+  const two = embedded.length === 2;
+  // One "set" is the front (and back). Side-by-side sets go one per row; the others two per row.
+  const setW = two && sides === 'both' ? 2 * cw + gapX : cw;
+  const setH = two && sides === 'stacked' ? 2 * ch + pairGap : ch;
+  const cols = setW > cw || setsPerSheet === 1 ? 1 : 2;
+  const rows = Math.ceil(setsPerSheet / cols);
+  const gridW = cols * setW + (cols - 1) * gapX;
+  if (gridW > SW - 10 * MM || rows * setH + (rows - 1) * gapY > SH - 30 * MM) throw new UserError(`That many cards don't fit on ${paper.label}. Choose fewer.`);
+  const x0 = (SW - gridW) / 2;
   const top = SH - 22 * MM;
-  for (let r = 0; r < setsPerSheet; r++) {
-    const y = top - (r + 1) * ch - r * gapY;
+  for (let n = 0; n < setsPerSheet; n++) {
+    const c = n % cols, r = Math.floor(n / cols);
+    const sx = x0 + c * (setW + gapX), sy = top - r * (setH + gapY); // top-left of this set
     embedded.forEach((emb, k) => {
-      place(sheet, emb, { x: x0 + k * (cw + gapX), y, w: cw, h: ch },
-        { fit: 'contain', sourceRotation: rotations[k], turn: turns[k] || 0, border: 'dash' });
+      const box = sides === 'stacked'
+        ? { x: sx, y: sy - (k + 1) * ch - k * pairGap, w: cw, h: ch }
+        : { x: sx + k * (cw + gapX), y: sy - ch, w: cw, h: ch };
+      place(sheet, emb, box, { fit: 'contain', sourceRotation: rotations[k], turn: turns[k] || 0, border: 'dash' });
     });
   }
   return out;
@@ -346,7 +361,7 @@ async function layout(sourceBytes, sourcePages, opts) {
   let doc;
   switch (opts.mode) {
     case 'small': doc = await layoutSmall(sourceBytes, indexes, Number(opts.perSheet), paper, crops); break;
-    case 'idcard': doc = await layoutIdCard(sourceBytes, indexes, Number(opts.cardsPerSheet || 1), turns, paper, crops); break;
+    case 'idcard': doc = await layoutIdCard(sourceBytes, indexes, Number(opts.cardsPerSheet || 1), turns, paper, crops, opts.sides); break;
     case 'photo': doc = await layoutPhotos(sourceBytes, indexes, opts.photoSize || 'passport', Number(opts.photoCount), turns[0] || 0, paper, crops); break;
     case 'document': case undefined: case '': doc = await layoutDocument(sourceBytes, indexes, paper, fit, orient, crops); break;
     default: throw new UserError('Unknown print type.');
@@ -363,4 +378,4 @@ async function selectPages(sourceBytes, indexes) {
   return Buffer.from(await out.save());
 }
 
-module.exports = { PAPERS, FITS, ORIENTS, cleanCrops, combine, jpegOrientation, parsePages, selectPages, layout, sniff, UserError, PHOTO, NUP, CARD, A4 };
+module.exports = { PAPERS, FITS, ORIENTS, CARD_SIDES, cleanCrops, combine, jpegOrientation, parsePages, selectPages, layout, sniff, UserError, PHOTO, NUP, CARD, A4 };

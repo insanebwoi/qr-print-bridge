@@ -226,7 +226,7 @@ router.post('/api/jobs/:id/quote', express.json(), async (req, res) => {
   // Only the options that matter for this print type are kept.
   const options = {
     small: { perSheet: Number(req.body.perSheet) || 4 },
-    idcard: { cardsPerSheet: Number(req.body.cardsPerSheet) || 1, turns: req.body.turns },
+    idcard: { cardsPerSheet: Number(req.body.cardsPerSheet) || 1, turns: req.body.turns, sides: pdf.CARD_SIDES.includes(req.body.sides) ? req.body.sides : 'both' },
     photo: { photoSize: req.body.photoSize === 'stamp' ? 'stamp' : 'passport', photoCount: Number(req.body.photoCount) || 8, turns: req.body.turns },
     document: {
       fit: pdf.FITS.includes(req.body.fit) ? req.body.fit : 'fit',

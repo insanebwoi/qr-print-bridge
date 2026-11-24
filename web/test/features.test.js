@@ -275,3 +275,23 @@ test('adjust & crop: only the chosen part prints, per page or for all pages', as
   ({ job: j } = await quote({ all: [0, 0, 1, 1] }));
   assert.equal(j.options.crops, undefined);
 });
+
+test('ID card sides: side by side, back below front, front only', async () => {
+  const src = await PDFDocument.create();
+  for (let i = 0; i < 2; i++) src.addPage([600, 380]).drawRectangle({ x: 20, y: 20, width: 100, height: 60 });
+  const bytes = Buffer.from(await src.save());
+  const cards = async (sides, sets) => {
+    const out = await pdf.layout(bytes, 2, { mode: 'idcard', pages: '1-2', cardsPerSheet: sets, sides });
+    const doc = await PDFDocument.load(out.bytes);
+    const { PDFArray } = require('pdf-lib');
+    const c = doc.getPage(0).node.Contents();
+    const streams = c instanceof PDFArray ? c.asArray().map((r) => doc.context.lookup(r)) : [c];
+    const text = streams.map((st) => { const raw = Buffer.from(st.getContents ? st.getContents() : st.contents);
+      try { return require('zlib').inflateSync(raw).toString('latin1'); } catch { return raw.toString('latin1'); } }).join('\n');
+    return { sheets: out.sheets, placed: (text.match(/\/\S+ Do/g) || []).length };
+  };
+  assert.deepEqual(await cards('both', 2), { sheets: 1, placed: 4 });
+  assert.deepEqual(await cards('stacked', 4), { sheets: 1, placed: 8 });
+  assert.deepEqual(await cards('front', 4), { sheets: 1, placed: 4 });
+  assert.deepEqual(await cards('nonsense', 1), { sheets: 1, placed: 2 }); // falls back to side by side
+});

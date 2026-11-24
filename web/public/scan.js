@@ -2,7 +2,7 @@
 //  - Scan.normalize(file): any photo → upright JPEG of sensible size (fixes sideways photos and
 //    big 12 MP camera files that would be too large to upload).
 //  - Scan.edit(file, { autoDetect }): full-screen editor to crop and straighten a page or card:
-//    drag 4 corners (found automatically when possible), rotate, and a Clean / B&W filter.
+//    drag 4 corners (found automatically when possible), rotate, and 5 filters (Original, Enhanced, Clean, Grey, B&W).
 window.Scan = (() => {
   const $ = (id) => document.getElementById(id);
   const MAX_SIDE = 3000;   // longest side of an uploaded photo
@@ -162,23 +162,58 @@ window.Scan = (() => {
     return out;
   }
 
-  // ── Filters: Clean = white paper, darker text (keeps colour); B&W = grey scan ──
+  // ── Filters ──
+  // original · enhance = brighter, punchier colours (photos, ID cards) · clean = white paper, darker text, keeps colour
+  // grey = grey scan · bw = pure black text on white (saves ink, best for documents)
+  const FILTERS = ['original', 'enhance', 'clean', 'grey', 'bw'];
+  const luma = (d, i) => (d[i] * 77 + d[i + 1] * 150 + d[i + 2] * 29) >> 8;
+
   function applyFilter(canvas, kind) {
-    if (kind === 'original') return;
+    if (!FILTERS.includes(kind) || kind === 'original') return;
     const ctx = canvas.getContext('2d', { willReadFrequently: true });
-    const im = ctx.getImageData(0, 0, canvas.width, canvas.height); const d = im.data;
+    const W = canvas.width, H = canvas.height;
+    const im = ctx.getImageData(0, 0, W, H); const d = im.data;
     const hist = new Uint32Array(256); const n = d.length / 4;
-    for (let i = 0; i < d.length; i += 4) hist[(d[i] * 77 + d[i + 1] * 150 + d[i + 2] * 29) >> 8]++;
+    for (let i = 0; i < d.length; i += 4) hist[luma(d, i)]++;
     const pct = (p) => { let acc = 0; for (let v = 0; v < 256; v++) { acc += hist[v]; if (acc >= n * p) return v; } return 255; };
-    const lo = pct(0.02), hi = Math.max(lo + 30, pct(kind === 'bw' ? 0.6 : 0.75));
-    const lut = new Uint8ClampedArray(256);
-    for (let v = 0; v < 256; v++) lut[v] = 255 * Math.pow(Math.min(1, Math.max(0, (v - lo) / (hi - lo))), kind === 'bw' ? 1.25 : 1.1);
-    for (let i = 0; i < d.length; i += 4) {
-      if (kind === 'bw') {
-        const l = lut[(d[i] * 77 + d[i + 1] * 150 + d[i + 2] * 29) >> 8];
-        d[i] = d[i + 1] = d[i + 2] = l;
-      } else {
-        d[i] = lut[d[i]]; d[i + 1] = lut[d[i + 1]]; d[i + 2] = lut[d[i + 2]];
+    const curve = (lo, hi, gamma) => {
+      const lut = new Uint8ClampedArray(256);
+      for (let v = 0; v < 256; v++) lut[v] = 255 * Math.pow(Math.min(1, Math.max(0, (v - lo) / Math.max(1, hi - lo))), gamma);
+      return lut;
+    };
+
+    if (kind === 'enhance') {
+      const lut = curve(pct(0.01), Math.max(pct(0.01) + 40, pct(0.99)), 0.92);
+      for (let i = 0; i < d.length; i += 4) {
+        const r = lut[d[i]], g = lut[d[i + 1]], b = lut[d[i + 2]];
+        const l = (r * 77 + g * 150 + b * 29) >> 8;
+        d[i] = l + (r - l) * 1.3; d[i + 1] = l + (g - l) * 1.3; d[i + 2] = l + (b - l) * 1.3; // more colour
+      }
+    } else if (kind === 'clean' || kind === 'grey') {
+      const lo = pct(0.02), lut = curve(lo, Math.max(lo + 30, pct(kind === 'grey' ? 0.6 : 0.75)), kind === 'grey' ? 1.25 : 1.1);
+      for (let i = 0; i < d.length; i += 4) {
+        if (kind === 'grey') d[i] = d[i + 1] = d[i + 2] = lut[luma(d, i)];
+        else { d[i] = lut[d[i]]; d[i + 1] = lut[d[i + 1]]; d[i + 2] = lut[d[i + 2]]; }
+      }
+    } else { // bw: each pixel against the brightness around it, so shadows don't turn black
+      const g = new Uint8Array(W * H);
+      for (let p = 0, i = 0; p < g.length; p++, i += 4) g[p] = luma(d, i);
+      const sum = new Float64Array((W + 1) * (H + 1));
+      for (let y = 0; y < H; y++) {
+        let row = 0;
+        for (let x = 0; x < W; x++) { row += g[y * W + x]; sum[(y + 1) * (W + 1) + x + 1] = sum[y * (W + 1) + x + 1] + row; }
+      }
+      const R = Math.max(4, Math.round(Math.max(W, H) / 40));
+      const dark = pct(0.9) * 0.5; // clearly dark areas (photos, big letters) stay solid black
+      for (let y = 0; y < H; y++) {
+        const y0 = Math.max(0, y - R), y1 = Math.min(H, y + R + 1);
+        for (let x = 0; x < W; x++) {
+          const x0 = Math.max(0, x - R), x1 = Math.min(W, x + R + 1);
+          const area = (x1 - x0) * (y1 - y0);
+          const mean = (sum[y1 * (W + 1) + x1] - sum[y0 * (W + 1) + x1] - sum[y1 * (W + 1) + x0] + sum[y0 * (W + 1) + x0]) / area;
+          const v = g[y * W + x] < dark || g[y * W + x] < mean * 0.88 - 4 ? 0 : 255;
+          const i = (y * W + x) * 4; d[i] = d[i + 1] = d[i + 2] = v;
+        }
       }
     }
     ctx.putImageData(im, 0, 0);
