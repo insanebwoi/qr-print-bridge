@@ -7,7 +7,7 @@ import android.net.wifi.WifiManager
 import android.os.Handler
 import android.os.Looper
 
-data class FoundPrinter(val name: String, val host: String, val port: Int, val path: String)
+data class FoundPrinter(val name: String, val host: String, val port: Int, val path: String, val uuid: String = "")
 
 /**
  * Finds IPP printers on the same Wi-Fi the way Mopria does: they announce
@@ -42,7 +42,8 @@ class PrinterFinder(private val context: Context) {
                     val host = s.host?.hostAddress
                     val path = s.attributes["rp"]?.toString(Charsets.UTF_8)?.ifBlank { null } ?: "ipp/print"
                     main.post {
-                        if (host != null) found[s.serviceName] = FoundPrinter(s.serviceName, host, s.port, path)
+                        val uuid = s.attributes["UUID"]?.toString(Charsets.UTF_8) ?: ""
+                        if (host != null) found[s.serviceName] = FoundPrinter(s.serviceName, host, s.port, path, uuid)
                         resolving = false
                         resolveNext()
                     }

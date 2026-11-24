@@ -147,6 +147,7 @@ data class PrinterInfo(
     val markers: List<Marker> = emptyList(),
     val media: List<String> = emptyList(),   // paper sizes it supports, e.g. iso_a4_210x297mm
     val stateMessage: String = "",
+    val uuid: String = "",                   // printer-uuid: stays the same when the IP address changes
 ) {
     /** Reasons that mean a job would not print right now. */
     val blockingReasons: List<String>
@@ -159,7 +160,7 @@ data class PrinterInfo(
     val ready get() = state != 5 && blockingReasons.isEmpty()
 }
 
-class IppClient(host: String, port: Int = 631, path: String = "ipp/print") {
+class IppClient(host: String, port: Int = 631, path: String = "ipp/print", private val connectTimeoutMs: Int = 10_000) {
     private val httpUrl = "http://$host:$port/${path.trimStart('/')}"
     val printerUri = "ipp://$host:$port/${path.trimStart('/')}"
     private var requestId = 1
@@ -172,7 +173,7 @@ class IppClient(host: String, port: Int = 631, path: String = "ipp/print") {
                 "document-format-supported", "print-color-mode-supported",
                 "pwg-raster-document-resolution-supported", "copies-supported",
                 "marker-names", "marker-colors", "marker-types", "marker-levels", "marker-low-levels",
-                "printer-state-message", "media-supported")
+                "printer-state-message", "media-supported", "printer-uuid")
             .bytes()
         val res = send(req, null)
         if (!res.ok) throw IppException("Printer refused the status request (0x%04x)".format(res.status))
@@ -188,6 +189,7 @@ class IppClient(host: String, port: Int = 631, path: String = "ipp/print") {
             markers = markers(res),
             stateMessage = res.string("printer-state-message") ?: "",
             media = res.strings("media-supported"),
+            uuid = res.string("printer-uuid") ?: "",
         )
     }
 
@@ -242,7 +244,7 @@ class IppClient(host: String, port: Int = 631, path: String = "ipp/print") {
         try {
             conn.requestMethod = "POST"
             conn.doOutput = true
-            conn.connectTimeout = 10_000
+            conn.connectTimeout = connectTimeoutMs
             conn.readTimeout = 120_000
             conn.setRequestProperty("Content-Type", "application/ipp")
             // A fixed length (not chunked) is accepted by the widest range of printers.

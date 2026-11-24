@@ -125,6 +125,9 @@ class BridgeService : Service() {
 
     private fun heartbeatLoop() {
         val server = ServerClient(settings)
+        val recovery = PrinterRecovery(this, settings)
+        var unreachableSince = 0L
+        var lastSearch = 0L
         while (running) {
             var info: PrinterInfo? = null
             var error: String? = null
@@ -132,6 +135,19 @@ class BridgeService : Service() {
                 info = settings.ippClient().getPrinterInfo()
             } catch (e: Exception) {
                 error = "Printer not reachable: ${e.message}"
+            }
+            val now = System.currentTimeMillis()
+            if (info != null) {
+                unreachableSince = 0L
+                rememberIdentity(info)
+            } else {
+                if (unreachableSince == 0L) unreachableSince = now
+                // Gone for a minute: it may be back with a new IP address (power cut, router/hotspot restart).
+                if (now - unreachableSince >= 60_000L && now - lastSearch >= 120_000L) {
+                    lastSearch = now
+                    info = searchForPrinter(recovery)
+                    if (info != null) { error = null; unreachableSince = 0L }
+                }
             }
             val printerText = when {
                 info == null -> "Printer not reachable"
@@ -165,6 +181,28 @@ class BridgeService : Service() {
             }
             if (!sleepQuietly(4_000L)) return
         }
+    }
+
+    /** Saves who the printer is (unique ID and model), so it can be recognised at a new address. */
+    private fun rememberIdentity(info: PrinterInfo) {
+        if (info.uuid.isNotBlank() && settings.printerUuid.isBlank()) settings.printerUuid = info.uuid
+        if (settings.printerName.isBlank()) settings.printerName = info.name
+    }
+
+    private fun searchForPrinter(recovery: PrinterRecovery): PrinterInfo? {
+        BridgeStatus.log("Printer not reachable at ${settings.printerHost} — searching the network for it…")
+        updateNotification("Searching for the printer…")
+        val found = runCatching { recovery.find() }.getOrNull()
+        if (found == null) {
+            BridgeStatus.log("Printer not found on the network yet (is it switched on?). Will look again in 2 minutes.")
+            return null
+        }
+        val old = settings.printerHost
+        settings.printerHost = found.host
+        settings.printerPort = found.port
+        settings.printerPath = found.path
+        BridgeStatus.log("Printer found again at its new address ${found.host} (was $old) ✓")
+        return runCatching { settings.ippClient().getPrinterInfo() }.getOrNull()
     }
 
     private fun status(text: String) {

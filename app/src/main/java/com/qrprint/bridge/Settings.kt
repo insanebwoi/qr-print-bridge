@@ -30,6 +30,15 @@ class Settings(context: Context) {
         get() = prefs.getString("printerPath", "ipp/print") ?: "ipp/print"
         set(v) = prefs.edit().putString("printerPath", v.trim().trimStart('/').ifBlank { "ipp/print" }).apply()
 
+    /** Who the printer is (not where): used to find it again if its IP address changes. */
+    var printerName: String
+        get() = prefs.getString("printerName", "") ?: ""
+        set(v) = prefs.edit().putString("printerName", v.trim()).apply()
+
+    var printerUuid: String
+        get() = prefs.getString("printerUuid", "") ?: ""
+        set(v) = prefs.edit().putString("printerUuid", v.trim()).apply()
+
     /** True once the owner pressed Start; the service then also comes back after a reboot. */
     var running: Boolean
         get() = prefs.getBoolean("running", false)

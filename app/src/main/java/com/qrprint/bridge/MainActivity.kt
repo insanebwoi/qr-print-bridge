@@ -117,7 +117,15 @@ class MainActivity : Activity() {
         } else apply()
     }
 
-    override fun onResume() { super.onResume(); BridgeStatus.listen(refresh); render() }
+    override fun onResume() { super.onResume(); BridgeStatus.listen(refresh); showPrinterAddress(); render() }
+
+    // The bridge may move the printer to a new address by itself (after a power cut), so the
+    // address boxes are refreshed from settings, and only saved back when the owner edited them.
+    private var shownAddress = Triple("", 631, "")
+    private fun showPrinterAddress() {
+        shownAddress = Triple(settings.printerHost, settings.printerPort, settings.printerPath)
+        printerHost.setText(shownAddress.first); printerPort.setText(shownAddress.second.toString()); printerPath.setText(shownAddress.third)
+    }
     override fun onPause() { BridgeStatus.unlisten(refresh); save(); super.onPause() }
 
     private fun buildLayout(): View {
@@ -185,6 +193,9 @@ class MainActivity : Activity() {
     }
 
     private fun render() {
+        // The bridge found the printer at a new address: show it (unless the owner is typing one).
+        val saved = Triple(settings.printerHost, settings.printerPort, settings.printerPath)
+        if (saved != shownAddress && !printerHost.hasFocus() && !printerPort.hasFocus() && !printerPath.hasFocus()) showPrinterAddress()
         headline.text = if (settings.running) "● ${BridgeStatus.headline}" else "○ Bridge stopped"
         startStop.text = if (settings.running) "Stop bridge" else "Start bridge"
         logView.text = BridgeStatus.logText()
@@ -197,9 +208,11 @@ class MainActivity : Activity() {
     }
 
     private fun save() {
-        settings.printerHost = printerHost.text.toString()
-        settings.printerPort = printerPort.text.toString().toIntOrNull() ?: 631
-        settings.printerPath = printerPath.text.toString()
+        val typed = Triple(printerHost.text.toString().trim(), printerPort.text.toString().toIntOrNull() ?: 631, printerPath.text.toString().trim())
+        if (typed != shownAddress) {
+            settings.printerHost = typed.first; settings.printerPort = typed.second; settings.printerPath = typed.third
+            shownAddress = Triple(settings.printerHost, settings.printerPort, settings.printerPath)
+        }
         settings.serverUrl = serverUrl.text.toString()
         settings.printerId = printerId.text.toString()
         settings.bridgeKey = bridgeKey.text.toString()
@@ -229,6 +242,10 @@ class MainActivity : Activity() {
                 val p = list[i]
                 printerHost.setText(p.host); printerPort.setText(p.port.toString()); printerPath.setText(p.path)
                 save()
+                // A different printer was chosen: forget the old one's identity; the next check saves the new one.
+                if (p.uuid.isBlank() || PrinterIdentity.normUuid(p.uuid) != PrinterIdentity.normUuid(settings.printerUuid)) {
+                    settings.printerUuid = p.uuid; settings.printerName = ""
+                }
                 BridgeStatus.log("Selected ${p.name} at ${p.host}")
             }.show()
         }
@@ -236,6 +253,8 @@ class MainActivity : Activity() {
 
     private fun checkPrinter() = background("Checking printer") {
         val info = settings.ippClient().getPrinterInfo()
+        if (info.uuid.isNotBlank()) settings.printerUuid = info.uuid
+        settings.printerName = info.name
         buildString {
             append("${info.name}: ")
             append(if (info.ready) "READY" else "NOT READY (${info.blockingReasons.joinToString()})")

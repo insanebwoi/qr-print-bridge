@@ -206,6 +206,6 @@ class ServerClient(private val settings: Settings) {
     }
 }
 
-object BuildConfigVersion { const val NAME = "0.5.1" }
+object BuildConfigVersion { const val NAME = "0.5.2" }
 
 class ServerException(message: String) : Exception(message)
