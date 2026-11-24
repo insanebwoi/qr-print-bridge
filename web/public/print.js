@@ -23,6 +23,7 @@
   }
 
   // ── Printer status ──
+  let lastPriceKey = '';
   async function loadPrinter() {
     try {
       printer = await api(`/api/printers/${encodeURIComponent(printerId)}`);
@@ -35,6 +36,10 @@
     }
     $('printerName').textContent = printer.name;
     $('printerLoc').textContent = printer.location || '';
+    // Prices changed in admin while this page was open: update the total being shown.
+    const priceKey = JSON.stringify([printer.free, printer.bwRate, printer.colorRate, printer.idRate, printer.idColorRate, printer.photoRate, printer.paperSizes]);
+    if (lastPriceKey && priceKey !== lastPriceKey && job && !$('stepOptions').hidden) requestQuote(0);
+    lastPriceKey = priceKey;
     const pill = $('statusPill');
     pill.textContent = printer.ready ? 'Ready' : printer.online ? 'Needs attention' : 'Offline';
     pill.className = 'pill ' + (printer.ready ? 'ok' : 'bad');
@@ -569,6 +574,7 @@
     } catch (e) {
       alertBox(e.message, true);
       btn.disabled = false; btn.textContent = label;
+      if (/^Prices were just updated/.test(e.message)) requestQuote(0); // show the new total and preview
     }
   });
 

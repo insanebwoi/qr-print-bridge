@@ -53,7 +53,7 @@ form.inline{display:inline}input,select{font:inherit;padding:7px 9px;border:1px 
 button,.btn{font:inherit;font-weight:650;padding:7px 12px;border-radius:8px;border:0;background:var(--accent);color:#fff;cursor:pointer;text-decoration:none;display:inline-block}
 button.gray,.btn.gray{background:#e2e8f0;color:var(--ink)}.grid{display:flex;flex-wrap:wrap;gap:8px;align-items:end}.grid label{display:flex;flex-direction:column;font-size:13px;color:var(--muted);gap:3px}
 code,.key{font-family:ui-monospace,Menlo,monospace;background:#eef2ff;padding:2px 6px;border-radius:6px;word-break:break-all}
-.notice{background:#fef3c7;border-radius:10px;padding:12px 14px;margin:14px 0}.notice.test{background:#fee2e2;color:#991b1b}
+.notice{background:#fef3c7;border-radius:10px;padding:12px 14px;margin:14px 0}.notice.ok-notice{background:#dcfce7;color:#14532d}.notice.test{background:#fee2e2;color:#991b1b}
 .tag{background:#fee2e2;color:#991b1b;font-size:11px;font-weight:800;padding:2px 6px;border-radius:6px}.tag.free{background:#dcfce7;color:#166534}
 .small{font-size:12.5px}.papers{display:flex;flex-wrap:wrap;gap:4px 10px;color:var(--ink);font-size:13px;max-width:260px}.inks{margin-top:8px;display:grid;gap:4px;min-width:200px}.ink{display:grid;grid-template-columns:62px 1fr 38px;gap:6px;align-items:center;font-size:12.5px}
 .ink-n{overflow:hidden;text-overflow:ellipsis;color:var(--muted)}.ink-bar{height:9px;background:#e2e8f0;border-radius:5px;overflow:hidden}.ink-bar i{display:block;height:100%}
@@ -126,6 +126,7 @@ async function upiSection() {
 }
 
 router.get('/admin', async (req, res) => {
+  const pricesSaved = req.query.prices ? await printers.get(String(req.query.prices)) : null;
   const startOfDay = new Date(); startOfDay.setHours(0, 0, 0, 0);
   const today = await jobs.earningsSince(startOfDay.getTime());
   const month = await jobs.earningsSince(new Date(startOfDay.getFullYear(), startOfDay.getMonth(), 1).getTime());
@@ -205,6 +206,8 @@ router.get('/admin', async (req, res) => {
   res.send(page('Print admin', `
     <h1>${esc(config.shopName)} — admin</h1><div class="muted">Customer link base: ${esc(config.publicUrl)}/p/&lt;printer id&gt;</div>
     ${testUntil ? `<div class="notice test"><b>TEST MODE IS ON</b> — anyone who scans the QR can print without paying${Number.isFinite(testUntil) ? `, until ${new Date(testUntil).toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit' })}` : ' (DEV_FAKE_PAYMENTS=1)'}.</div>` : ''}
+    ${pricesSaved ? `<div class="notice ok-notice"><b>Prices saved for ${esc(pricesSaved.name)}.</b> The customer page, QR poster, PDF poster and the bridge app's test print use the new prices from now on, and customers already choosing options are charged the new price.
+      The printed poster on the wall still shows the old prices — print a new one: bridge app → <b>Print test page (QR poster)</b>, or <a href="/admin/printers/${esc(pricesSaved.id)}/poster.pdf" target="_blank">open the PDF</a>.</div>` : ''}
     ${warnings.map((w) => `<div class="notice">${esc(w)}</div>`).join('')}
     <div class="cards">
       <div class="card"><div class="muted">Today</div><div class="big">${rupees(today.total)}</div><div class="muted">${today.count} orders · ${today.sheets} pages</div></div>
@@ -294,7 +297,10 @@ router.post('/admin/printers/:id', async (req, res) => {
     hasColor: req.body.hasColor === '1', enabled: req.body.enabled === '1', free: req.body.free === '1', paperSizes: paperSizesFrom(req.body),
     payCheck: String(req.body.payCheck || 'both'),
   });
-  res.redirect('/admin');
+  // Everything on screen updates by itself; only the paper poster on the wall needs reprinting.
+  const q = await printers.get(p.id);
+  const changed = ['bw_rate', 'color_rate', 'id_rate', 'photo_rate', 'free', 'has_color', 'paper_sizes'].some((k) => q[k] !== p[k]);
+  res.redirect(changed ? `/admin?prices=${encodeURIComponent(p.id)}` : '/admin');
 });
 
 router.post('/admin/printers/:id/reset-key', async (req, res) => {

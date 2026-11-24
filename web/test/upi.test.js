@@ -264,3 +264,40 @@ test('admin Payment check: buttons only / automatic only / both', async () => {
   await setCheck('both');
   assert.equal(printers.payCheck(await printers.get(printer.id)), 'both');
 });
+
+test('a price change in admin reaches the customer, the posters, and an order already priced', async () => {
+  const auth = { Authorization: 'Basic ' + Buffer.from('a:secret').toString('base64'), 'Content-Type': 'application/x-www-form-urlencoded' };
+  const save = (bw) => fetch(`${base}/admin/printers/${printer.id}`, { method: 'POST', headers: auth, redirect: 'manual',
+    body: `name=UPI+Printer&location=&bw=${bw}&color=10&idRate=0&photoRate=0&hasColor=1&enabled=1&free=0&paper=a4&payCheck=both` });
+
+  // Customer gets a price at ₹2/page…
+  const d = await PDFDocument.create(); d.addPage([595, 842]); d.addPage([595, 842]);
+  const fd = new FormData(); fd.append('files', new Blob([Buffer.from(await d.save())], { type: 'application/pdf' }), 'p.pdf');
+  const job = (await (await fetch(`${base}/api/printers/${printer.id}/jobs`, { method: 'POST', body: fd })).json()).job;
+  const q = await (await fetch(`${base}/api/jobs/${job.id}/quote`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{"pages":"all","copies":1}' })).json();
+  assert.equal(q.job.amount, 400);
+
+  // …then the owner changes it to ₹5/page.
+  const r = await save(5);
+  assert.match(r.headers.get('location'), /prices=/);
+  const page = await (await fetch(`${base}${r.headers.get('location')}`, { headers: auth })).text();
+  assert.match(page, /Prices saved for/);
+  assert.equal((await (await fetch(`${base}/api/printers/${printer.id}`)).json()).bwRate, 500);
+  assert.match(await (await fetch(`${base}/admin/printers/${printer.id}/poster`, { headers: auth })).text(), /₹5 \/ page/);
+  assert.equal((await bridge('/api/bridge/test-page.pdf')).status, 200);
+
+  // Pay is stopped once to show the new total, then charges ₹10.
+  const o1 = await fetch(`${base}/api/jobs/${job.id}/order`, { method: 'POST' });
+  assert.equal(o1.status, 409);
+  const b1 = await o1.json();
+  assert.equal(b1.job.amount, 1000);
+  assert.match(b1.error, /₹10/);
+  const o2 = await (await fetch(`${base}/api/jobs/${job.id}/order`, { method: 'POST' })).json();
+  assert.ok(o2.upi.amount >= 1000 && o2.upi.amount < 1100);
+
+  // Saving without a price change doesn't show the notice.
+  await save(2);
+  const same = await save(2);
+  assert.equal(same.headers.get('location'), '/admin');
+  await bridge(`/api/bridge/jobs/${job.id}/reject-payment`, {});
+});

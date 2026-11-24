@@ -268,6 +268,16 @@ router.post('/api/jobs/:id/order', async (req, res) => {
     await markPaid(await jobs.get(j.id), `free_${Date.now()}`);
     return res.json({ free: true, job: jobView(await jobs.get(j.id)) });
   }
+  // Prices may have changed in admin since this price was shown: always charge today's price.
+  if (j.state === 'quoted') {
+    const opts = JSON.parse(j.options_json || '{}');
+    const factor = (pdf.PAPERS[opts.paper] || pdf.PAPERS.a4).factor;
+    const now = j.print_pages * j.copies * printers.rate(p, j.mode || 'document', Boolean(j.color)) * factor;
+    if (now !== j.quote_amount) {
+      await jobs.set(j.id, { amount: now, quote_amount: now });
+      return res.status(409).json({ error: `Prices were just updated. The new total is ₹${rupees(now)} — please check and tap Pay again.`, priceChanged: true, job: jobView(await jobs.get(j.id)) });
+    }
+  }
   if (j.amount < 100) return res.status(400).json({ error: 'The minimum online payment is ₹1.' });
 
   // Test mode: no real payment, the customer just confirms.
