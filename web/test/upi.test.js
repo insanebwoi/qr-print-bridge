@@ -228,3 +228,39 @@ test('owner confirms by hand in the bridge app: pending → Payment received →
   const auth = { Authorization: 'Basic ' + Buffer.from('a:secret').toString('base64') };
   assert.match(await (await fetch(`${base}/admin`, { headers: auth })).text(), /confirmed by hand/);
 });
+
+test('admin Payment check: buttons only / automatic only / both', async () => {
+  const auth = { Authorization: 'Basic ' + Buffer.from('a:secret').toString('base64'), 'Content-Type': 'application/x-www-form-urlencoded' };
+  const setCheck = (v) => fetch(`${base}/admin/printers/${printer.id}`, { method: 'POST', headers: auth, redirect: 'manual',
+    body: `name=UPI+Printer&location=&bw=2&color=10&idRate=0&photoRate=0&hasColor=1&enabled=1&free=0&paper=a4&payCheck=${v}` });
+  const adminHtml = await (await fetch(`${base}/admin`, { headers: auth })).text();
+  assert.match(adminHtml, /Payment check/);
+
+  // Buttons only: the listener matches but does not print; the owner's button does.
+  await setCheck('manual');
+  assert.equal(printers.payCheck(await printers.get(printer.id)), 'manual');
+  const a = await newOrder(3);
+  const r = await (await notify(`₹${a.upi.amountText} received from Ravi`, '')).json();
+  assert.match(r.result, /waits for "Payment received"/);
+  assert.equal((await state(a.id)).state, 'awaiting_payment');
+  assert.ok((await (await bridge('/api/bridge/pending')).json()).pending.some((x) => x.id === a.id));
+  assert.equal((await (await bridge(`/api/bridge/jobs/${a.id}/confirm-payment`, {})).json()).order.state, 'paid');
+  let h = await (await bridge('/api/bridge/next')).json();
+  await bridge(`/api/bridge/jobs/${h.id}/status`, { state: 'done' });
+
+  // Automatic only: no alerts, buttons refused, listener prints.
+  await setCheck('auto');
+  const b = await newOrder(3);
+  const pend = await (await bridge('/api/bridge/pending')).json();
+  assert.equal(pend.manualConfirm, false);
+  assert.equal(pend.pending.length, 0);
+  assert.equal((await (await bridge('/api/bridge/orders')).json()).manualConfirm, false);
+  assert.equal((await bridge(`/api/bridge/jobs/${b.id}/confirm-payment`, {})).status, 403);
+  await notify(`₹${b.upi.amountText} received from Ravi`, '');
+  assert.equal((await state(b.id)).state, 'paid');
+  h = await (await bridge('/api/bridge/next')).json();
+  await bridge(`/api/bridge/jobs/${h.id}/status`, { state: 'done' });
+
+  await setCheck('both');
+  assert.equal(printers.payCheck(await printers.get(printer.id)), 'both');
+});

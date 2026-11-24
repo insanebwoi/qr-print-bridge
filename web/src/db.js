@@ -102,6 +102,7 @@ const MIGRATIONS = [
   'ALTER TABLE printers ADD COLUMN photo_rate INTEGER NOT NULL DEFAULT 0',
   'ALTER TABLE printers ADD COLUMN free INTEGER NOT NULL DEFAULT 0',
   "ALTER TABLE printers ADD COLUMN paper_sizes TEXT NOT NULL DEFAULT 'a4'",
+  "ALTER TABLE printers ADD COLUMN pay_check TEXT NOT NULL DEFAULT 'both'",
 ];
 
 let ready = null;
@@ -141,17 +142,19 @@ function statusOf(b) {
   };
 }
 
+const PAY_CHECKS = ['both', 'manual', 'auto'];
+
 const printers = {
   all: () => all('SELECT * FROM printers ORDER BY created_at'),
   get: (id) => one('SELECT * FROM printers WHERE id = ?', [id]),
 
   /** Returns the printer and its bridge key. The key is shown once and only its hash is kept. */
-  async create({ name, location = '', bwRate, colorRate, idRate = 0, photoRate = 0, hasColor = true, free = false, paperSizes = 'a4' }) {
+  async create({ name, location = '', bwRate, colorRate, idRate = 0, photoRate = 0, hasColor = true, free = false, paperSizes = 'a4', payCheck = 'both' }) {
     const base = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 20) || 'printer';
     const id = `${base}-${crypto.randomBytes(2).toString('hex')}`;
     const key = crypto.randomBytes(24).toString('base64url');
-    await run(`INSERT INTO printers (id, name, location, key_hash, bw_rate, color_rate, id_rate, photo_rate, has_color, free, paper_sizes, created_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [id, name, location, hashKey(key), bwRate, colorRate, idRate, photoRate, hasColor ? 1 : 0, free ? 1 : 0, paperSizes, now()]);
+    await run(`INSERT INTO printers (id, name, location, key_hash, bw_rate, color_rate, id_rate, photo_rate, has_color, free, paper_sizes, pay_check, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [id, name, location, hashKey(key), bwRate, colorRate, idRate, photoRate, hasColor ? 1 : 0, free ? 1 : 0, paperSizes, PAY_CHECKS.includes(payCheck) ? payCheck : 'both', now()]);
     return { printer: await printers.get(id), key };
   },
 
@@ -161,9 +164,12 @@ const printers = {
     return key;
   },
 
-  update: (id, { name, location, bwRate, colorRate, idRate = 0, photoRate = 0, hasColor, enabled, free = false, paperSizes = 'a4' }) =>
-    run('UPDATE printers SET name = ?, location = ?, bw_rate = ?, color_rate = ?, id_rate = ?, photo_rate = ?, has_color = ?, enabled = ?, free = ?, paper_sizes = ? WHERE id = ?',
-      [name, location, bwRate, colorRate, idRate, photoRate, hasColor ? 1 : 0, enabled ? 1 : 0, free ? 1 : 0, paperSizes, id]),
+  update: (id, { name, location, bwRate, colorRate, idRate = 0, photoRate = 0, hasColor, enabled, free = false, paperSizes = 'a4', payCheck = 'both' }) =>
+    run('UPDATE printers SET name = ?, location = ?, bw_rate = ?, color_rate = ?, id_rate = ?, photo_rate = ?, has_color = ?, enabled = ?, free = ?, paper_sizes = ?, pay_check = ? WHERE id = ?',
+      [name, location, bwRate, colorRate, idRate, photoRate, hasColor ? 1 : 0, enabled ? 1 : 0, free ? 1 : 0, paperSizes, PAY_CHECKS.includes(payCheck) ? payCheck : 'both', id]),
+
+  /** UPI payment check: 'both' = listener + owner's buttons, 'manual' = owner's buttons only, 'auto' = listener only. */
+  payCheck: (p) => (PAY_CHECKS.includes(p?.pay_check) ? p.pay_check : 'both'),
 
   /** Paper size keys this printer offers, A4 first. */
   sizes: (p) => String(p.paper_sizes || 'a4').split(',').map((x) => x.trim()).filter(Boolean),

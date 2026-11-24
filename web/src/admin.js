@@ -139,7 +139,7 @@ router.get('/admin', async (req, res) => {
   if (!config.paymentsConfigured && !testUntil) {
     warnings.push(config.paymentMode === 'upi' ? 'UPI_ID is not set — customers cannot pay yet.' : 'Razorpay keys are not set — customers cannot pay yet.');
   }
-  if (config.paymentMode === 'upi' && config.paymentsConfigured) {
+  if (config.paymentMode === 'upi' && config.paymentsConfigured && list.some((p) => !p.free && printers.payCheck(p) !== 'manual')) {
     const lastEvent = (await upiEvents.recent(1))[0];
     if (!lastEvent || Date.now() - lastEvent.created_at > 24 * 3600_000) {
       warnings.push('Direct UPI: no payment notification received in the last 24 hours. Check that a bridge phone has "Payment listener" switched on.');
@@ -183,6 +183,7 @@ router.get('/admin', async (req, res) => {
         <label>Colour<select name="hasColor"><option value="1"${p.has_color ? ' selected' : ''}>Yes</option><option value="0"${p.has_color ? '' : ' selected'}>No</option></select></label>
         ${paperBoxes(p, st)}
         <label title="Free = kiosk mode, customers print without paying">Payment<select name="free"><option value="0"${p.free ? '' : ' selected'}>Paid</option><option value="1"${p.free ? ' selected' : ''}>Free (kiosk)</option></select></label>
+        <label title="How UPI payments are checked before printing">Payment check<select name="payCheck"><option value="both"${printers.payCheck(p) === 'both' ? ' selected' : ''}>Auto + bridge app buttons</option><option value="manual"${printers.payCheck(p) === 'manual' ? ' selected' : ''}>Bridge app buttons only</option><option value="auto"${printers.payCheck(p) === 'auto' ? ' selected' : ''}>Automatic only (no buttons)</option></select></label>
         <label>Active<select name="enabled"><option value="1"${p.enabled ? ' selected' : ''}>Yes</option><option value="0"${p.enabled ? '' : ' selected'}>No</option></select></label>
         <button>Save</button></form></td>
       <td><a class="btn gray" href="/admin/printers/${esc(p.id)}/poster" target="_blank">QR poster</a> <a class="btn gray" href="/admin/printers/${esc(p.id)}/poster.pdf" target="_blank">PDF</a>
@@ -233,6 +234,7 @@ router.get('/admin', async (req, res) => {
       <label>Colour<select name="hasColor"><option value="1">Yes</option><option value="0">No</option></select></label>
       ${paperBoxes({ paper_sizes: 'a4' }, {})}
       <label title="Free = kiosk mode, customers print without paying">Payment<select name="free"><option value="0">Paid</option><option value="1">Free (kiosk)</option></select></label>
+      <label title="How UPI payments are checked before printing">Payment check<select name="payCheck"><option value="both"${'both' === 'both' ? ' selected' : ''}>Auto + bridge app buttons</option><option value="manual"${'both' === 'manual' ? ' selected' : ''}>Bridge app buttons only</option><option value="auto"${'both' === 'auto' ? ' selected' : ''}>Automatic only (no buttons)</option></select></label>
       <button>Add printer</button>
     </form>
     ${upiHtml}
@@ -276,7 +278,7 @@ router.post('/admin/printers', async (req, res) => {
     name, location: String(req.body.location || '').trim().slice(0, 100),
     bwRate: toPaise(req.body.bw), colorRate: toPaise(req.body.color),
     idRate: toPaise(req.body.idRate), photoRate: toPaise(req.body.photoRate), hasColor: req.body.hasColor === '1',
-    free: req.body.free === '1', paperSizes: paperSizesFrom(req.body),
+    free: req.body.free === '1', paperSizes: paperSizesFrom(req.body), payCheck: String(req.body.payCheck || 'both'),
   });
   log(`printer added ${printer.id}`);
   res.send(await keyPage(printer, key, true));
@@ -290,6 +292,7 @@ router.post('/admin/printers/:id', async (req, res) => {
     bwRate: toPaise(req.body.bw), colorRate: toPaise(req.body.color),
     idRate: toPaise(req.body.idRate), photoRate: toPaise(req.body.photoRate),
     hasColor: req.body.hasColor === '1', enabled: req.body.enabled === '1', free: req.body.free === '1', paperSizes: paperSizesFrom(req.body),
+    payCheck: String(req.body.payCheck || 'both'),
   });
   res.redirect('/admin');
 });

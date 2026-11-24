@@ -112,19 +112,23 @@ function orderView(j) {
 }
 
 // Recent orders of this printer, newest first (customers who only uploaded are left out).
+const manualOn = (p) => printers.payCheck(p) !== 'auto'; // admin → Payment check
+
 router.get('/api/bridge/orders', wrap(async (req, res) => {
   const limit = Math.min(200, Math.max(1, Number(req.query.limit) || 60));
-  res.json({ orders: (await jobs.forPrinter(req.printer.id, limit)).map(orderView) });
+  res.json({ manualConfirm: manualOn(req.printer), orders: (await jobs.forPrinter(req.printer.id, limit)).map(orderView) });
 }));
 
 // Customers looking at the UPI screen right now: the phone shows a notification for each.
 router.get('/api/bridge/pending', wrap(async (req, res) => {
-  res.json({ pending: (await jobs.awaitingUpiFor(req.printer.id, upi.MATCH_GRACE_MS)).map(orderView) });
+  if (!manualOn(req.printer)) return res.json({ manualConfirm: false, pending: [] });
+  res.json({ manualConfirm: true, pending: (await jobs.awaitingUpiFor(req.printer.id, upi.MATCH_GRACE_MS)).map(orderView) });
 }));
 
 // The owner saw the money in their UPI app and tapped "Payment received".
 router.post('/api/bridge/jobs/:id/confirm-payment', wrap(async (req, res) => {
   const j = await ownJob(req, res); if (!j) return;
+  if (!manualOn(req.printer)) return res.status(403).json({ error: 'Confirming payments in the app is switched off in admin (Payment check).' });
   if (j.pay_method !== 'upi' || !['awaiting_payment', 'expired', 'rejected'].includes(j.state)) {
     return res.status(409).json({ error: `Order is ${j.state.replace('_', ' ')}`, order: orderView(j) });
   }

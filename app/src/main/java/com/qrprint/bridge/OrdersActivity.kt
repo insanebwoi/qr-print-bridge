@@ -30,6 +30,7 @@ class OrdersActivity : Activity() {
     private lateinit var summary: TextView
     private val ui = Handler(Looper.getMainLooper())
     private var visible = false
+    private var manualConfirm = true
     private val tick = object : Runnable {
         override fun run() { if (visible) { load(); ui.postDelayed(this, 5_000) } }
     }
@@ -55,8 +56,8 @@ class OrdersActivity : Activity() {
         if (!settings.hasServer) { summary.text = "Set up the server first (Scan setup QR)."; return }
         Thread {
             try {
-                val orders = ServerClient(settings).orders(100)
-                ui.post { if (!isFinishing) render(orders) }
+                val (orders, manual) = ServerClient(settings).orders(100)
+                ui.post { if (!isFinishing) { manualConfirm = manual; render(orders) } }
             } catch (e: Exception) {
                 ui.post { if (!isFinishing) summary.text = "Server not reachable: ${e.message}" }
             }
@@ -73,7 +74,8 @@ class OrdersActivity : Activity() {
         summary.text = buildString {
             append("Today: ${today.size} printed · ₹${"%.2f".format(paidToday.sumOf { it.amount } / 100.0)}")
             append(" · ${today.sumOf { it.sheets * it.copies }} sheets")
-            if (waiting.isNotEmpty()) append("\n${waiting.size} customer${if (waiting.size > 1) "s" else ""} waiting for you to confirm payment")
+            if (waiting.isNotEmpty()) append("\n${waiting.size} customer${if (waiting.size > 1) "s" else ""} ${if (manualConfirm) "waiting for you to confirm payment" else "paying (checked automatically)"}")
+            if (!manualConfirm) append("\nConfirm buttons are off (admin → Payment check: Automatic only)")
         }
         list.removeAllViews()
         if (orders.isEmpty()) {
@@ -117,7 +119,7 @@ class OrdersActivity : Activity() {
                 if (o.message.isNotBlank()) append("\n${o.message}")
             }
         })
-        if (o.waitingForPayment || (o.payMethod == "upi" && o.state == "rejected")) {
+        if (manualConfirm && (o.waitingForPayment || (o.payMethod == "upi" && o.state == "rejected"))) {
             val buttons = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
             buttons.addView(Button(this).apply {
                 text = "Payment received"

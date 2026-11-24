@@ -89,8 +89,11 @@ class ServerClient(private val settings: Settings) {
     /** Customers on the "Pay by UPI" screen right now. */
     fun pendingPayments(): List<OrderRow> = rows(getJson("/api/bridge/pending"), "pending")
 
-    /** This printer's recent orders, newest first. */
-    fun orders(limit: Int = 80): List<OrderRow> = rows(getJson("/api/bridge/orders?limit=$limit"), "orders")
+    /** This printer's recent orders, newest first, and whether admin allows confirming payments in the app. */
+    fun orders(limit: Int = 80): Pair<List<OrderRow>, Boolean> {
+        val o = getJson("/api/bridge/orders?limit=$limit")
+        return rows(o, "orders") to o.optBoolean("manualConfirm", true)
+    }
 
     /** "Payment received" (true) or "Not received" (false). Returns the server's message. */
     fun answerPayment(jobId: String, received: Boolean): String {
@@ -203,6 +206,6 @@ class ServerClient(private val settings: Settings) {
     }
 }
 
-object BuildConfigVersion { const val NAME = "0.5.0" }
+object BuildConfigVersion { const val NAME = "0.5.1" }
 
 class ServerException(message: String) : Exception(message)

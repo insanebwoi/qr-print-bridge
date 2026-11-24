@@ -1,7 +1,7 @@
 const crypto = require('crypto');
 const QRCode = require('qrcode');
 const config = require('./config');
-const { jobs, upiEvents } = require('./db');
+const { jobs, upiEvents, printers } = require('./db');
 
 /**
  * Direct UPI payments with no gateway.
@@ -147,7 +147,13 @@ async function handleNotification(printerId, body, markPaid) {
   if (!(await upiEvents.add({ deviceKey, printerId, package: pkg, text, result: 'processing' }))) {
     return { result: 'duplicate' };
   }
-  const { job, amount, result } = await match(text);
+  let { job, amount, result } = await match(text);
+  // Admin → Payment check "Bridge app buttons only": the listener never prints by itself.
+  if (job && printers.payCheck(await printers.get(job.printer_id)) === 'manual') {
+    result = `${result}, but this printer waits for "Payment received" in the bridge app`;
+    await upiEvents.setResult(deviceKey, job.id, result, amount);
+    return { result };
+  }
   if (job) await markPaid(job, `upi_${job.upi_ref}`);
   await upiEvents.setResult(deviceKey, job ? job.id : null, result, amount);
   return { result, jobId: job?.id };
