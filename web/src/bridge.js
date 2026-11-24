@@ -1,6 +1,6 @@
 const express = require('express');
 const config = require('./config');
-const { printers, jobs } = require('./db');
+const { printers, jobs, upiEvents } = require('./db');
 const storage = require('./storage');
 const { markPaid, failAndRefund, deleteFiles, maybeSweep, log } = require('./lifecycle');
 const upi = require('./upi');
@@ -98,6 +98,49 @@ router.post('/api/bridge/heartbeat', express.json(), wrap(async (req, res) => {
   await printers.heartbeat(req.printer.id, req.body || {});
   await maybeSweep();
   res.status(204).end();
+}));
+
+// ── For the bridge app: order list, payment alerts, and confirming a payment by hand ──
+const rupeeText = (p) => (p / 100).toFixed(2);
+function orderView(j) {
+  return {
+    id: j.id, state: j.state, amount: j.amount, amountText: rupeeText(j.amount), ref: j.upi_ref || '',
+    payMethod: j.pay_method, sheets: j.print_pages, copies: j.copies, color: Boolean(j.color),
+    mode: j.mode || 'document', fileNames: j.file_names, message: j.message,
+    createdAt: j.created_at, paidAt: j.paid_at, payExpires: j.pay_expires || 0,
+  };
+}
+
+// Recent orders of this printer, newest first (customers who only uploaded are left out).
+router.get('/api/bridge/orders', wrap(async (req, res) => {
+  const limit = Math.min(200, Math.max(1, Number(req.query.limit) || 60));
+  res.json({ orders: (await jobs.forPrinter(req.printer.id, limit)).map(orderView) });
+}));
+
+// Customers looking at the UPI screen right now: the phone shows a notification for each.
+router.get('/api/bridge/pending', wrap(async (req, res) => {
+  res.json({ pending: (await jobs.awaitingUpiFor(req.printer.id, upi.MATCH_GRACE_MS)).map(orderView) });
+}));
+
+// The owner saw the money in their UPI app and tapped "Payment received".
+router.post('/api/bridge/jobs/:id/confirm-payment', wrap(async (req, res) => {
+  const j = await ownJob(req, res); if (!j) return;
+  if (j.pay_method !== 'upi' || !['awaiting_payment', 'expired', 'rejected'].includes(j.state)) {
+    return res.status(409).json({ error: `Order is ${j.state.replace('_', ' ')}`, order: orderView(j) });
+  }
+  const moved = await markPaid(j, `manual_${Date.now()}`);
+  await upiEvents.add({ deviceKey: `manual:${j.id}`, printerId: j.printer_id, package: 'owner', text: `Payment ₹${rupeeText(j.amount)} confirmed by hand in the bridge app (${j.upi_ref || j.id})`, amount: j.amount, jobId: j.id, result: 'confirmed by owner' });
+  log(`job ${j.id} payment confirmed by owner on ${req.printer.id}`);
+  res.json({ ok: moved, order: orderView(await jobs.get(j.id)) });
+}));
+
+// "Not received": stop waiting; the customer sees that the shop did not get the money.
+// The file is kept for an hour, so a mistaken tap can still be undone with "Payment received".
+router.post('/api/bridge/jobs/:id/reject-payment', wrap(async (req, res) => {
+  const j = await ownJob(req, res); if (!j) return;
+  const moved = await jobs.transition(j.id, ['awaiting_payment'], 'rejected', { message: 'Payment not received by the shop', pay_expires: 0 });
+  if (moved) log(`job ${j.id} payment marked not received by owner`);
+  res.json({ ok: moved, order: orderView(await jobs.get(j.id)) });
 }));
 
 // A bridge phone with "Payment listener" on forwards UPI app notifications here.

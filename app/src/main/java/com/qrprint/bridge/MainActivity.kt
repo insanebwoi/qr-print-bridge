@@ -135,6 +135,7 @@ class MainActivity : Activity() {
         }.also { col.addView(it) }
 
         headline = TextView(this).apply { textSize = 20f; setTextColor(Color.BLACK) }.also { col.addView(it) }
+        button("All prints & payments") { startActivity(Intent(this, OrdersActivity::class.java)) }
 
         title("1. Printer (same Wi-Fi as this phone)")
         printerHost = field("Printer IP address, e.g. 192.168.1.50", settings.printerHost)

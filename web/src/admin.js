@@ -97,7 +97,7 @@ const paperSizesFrom = (body) => {
   return (list.length ? [...new Set(list)] : ['a4']).sort((a, b) => (a === 'a4' ? -1 : b === 'a4' ? 1 : 0)).join(',');
 };
 
-const STATE_CLASS = { done: 'ok', failed: 'bad', refunded: 'bad', refund_failed: 'bad', refund_owed: 'bad', stuck: 'bad' };
+const STATE_CLASS = { done: 'ok', failed: 'bad', refunded: 'bad', refund_failed: 'bad', refund_owed: 'bad', stuck: 'bad', rejected: 'bad' };
 
 async function upiSection() {
   if (config.paymentMode !== 'upi') return '';

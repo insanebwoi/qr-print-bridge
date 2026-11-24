@@ -189,3 +189,42 @@ test('admin test mode: free printing while on, real payment again when off, not 
   assert.ok(order2.upi);
   assert.equal((await fetch(`${base}/api/jobs/${job2.id}/fake-pay`, { method: 'POST' })).status, 403);
 });
+
+test('owner confirms by hand in the bridge app: pending → Payment received → prints; Not received can be undone', async () => {
+  const o = await newOrder(2);
+  // The phone sees the customer on the pay screen.
+  const pending = (await (await bridge('/api/bridge/pending')).json()).pending;
+  const p = pending.find((x) => x.id === o.id);
+  assert.ok(p, 'order listed as pending');
+  assert.equal(p.ref, o.upi.ref);
+  assert.equal(p.amountText, o.upi.amountText);
+  // Customers can't call it.
+  assert.equal((await fetch(`${base}/api/jobs/${o.id}/fake-pay`, { method: 'POST' })).status, 403);
+  assert.equal((await bridge(`/api/bridge/jobs/${o.id}/confirm-payment`, {}, 'wrong-key')).status, 401);
+
+  const ok = await (await bridge(`/api/bridge/jobs/${o.id}/confirm-payment`, {})).json();
+  assert.equal(ok.order.state, 'paid');
+  assert.ok(!(await (await bridge('/api/bridge/pending')).json()).pending.some((x) => x.id === o.id));
+  const again = await bridge(`/api/bridge/jobs/${o.id}/confirm-payment`, {});
+  assert.equal(again.status, 409); // no double print
+  const h = await (await bridge('/api/bridge/next')).json();
+  assert.equal(h.id, o.id);
+  await bridge(`/api/bridge/jobs/${o.id}/status`, { state: 'done' });
+
+  // Not received → customer is told; a late payment can still be confirmed.
+  const o2 = await newOrder(1);
+  const no = await (await bridge(`/api/bridge/jobs/${o2.id}/reject-payment`, {})).json();
+  assert.equal(no.order.state, 'rejected');
+  assert.equal((await state(o2.id)).state, 'rejected');
+  const late = await (await bridge(`/api/bridge/jobs/${o2.id}/confirm-payment`, {})).json();
+  assert.equal(late.order.state, 'paid');
+  const h2 = await (await bridge('/api/bridge/next')).json();
+  assert.equal(h2.id, o2.id);
+  await bridge(`/api/bridge/jobs/${o2.id}/status`, { state: 'done' });
+
+  // All prints list, and the confirm shows in the admin log.
+  const orders = (await (await bridge('/api/bridge/orders')).json()).orders;
+  assert.ok(orders.find((x) => x.id === o.id && x.state === 'done'));
+  const auth = { Authorization: 'Basic ' + Buffer.from('a:secret').toString('base64') };
+  assert.match(await (await fetch(`${base}/admin`, { headers: auth })).text(), /confirmed by hand/);
+});

@@ -23,11 +23,13 @@ import java.io.File
  * alive with the screen off. Two threads:
  *   - jobs:      waits for paid jobs from the server and prints them
  *   - heartbeat: every 30 s tells the server whether the printer is ready
+ *   - payments:  every few seconds checks for customers on the UPI screen and rings (PaymentAlerts)
  */
 class BridgeService : Service() {
     @Volatile private var running = false
     private var jobThread: Thread? = null
     private var beatThread: Thread? = null
+    private var payThread: Thread? = null
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
     private lateinit var settings: Settings
@@ -49,6 +51,7 @@ class BridgeService : Service() {
             acquireLocks()
             jobThread = Thread(::jobLoop, "bridge-jobs").apply { start() }
             beatThread = Thread(::heartbeatLoop, "bridge-heartbeat").apply { start() }
+            payThread = Thread(::paymentLoop, "bridge-payments").apply { start() }
             BridgeStatus.log("Bridge started")
         }
         // If Android ever kills the service, ask it to start us again.
@@ -57,7 +60,7 @@ class BridgeService : Service() {
 
     override fun onDestroy() {
         running = false
-        jobThread?.interrupt(); beatThread?.interrupt()
+        jobThread?.interrupt(); beatThread?.interrupt(); payThread?.interrupt()
         releaseLocks()
         BridgeStatus.setHeadline("Stopped")
         BridgeStatus.log("Bridge stopped")
@@ -138,6 +141,29 @@ class BridgeService : Service() {
             updateNotification("$printerText · ${BridgeStatus.headline}")
             try { server.heartbeat(info, error) } catch (e: Exception) { /* job loop already logs server problems */ }
             if (!sleepQuietly(30_000L)) return
+        }
+    }
+
+    /** Rings for each customer waiting to pay; clears the alert once the order is paid or given up. */
+    private fun paymentLoop() {
+        val server = ServerClient(settings)
+        val shown = mutableSetOf<String>()
+        PaymentAlerts.createChannels(this)
+        while (running) {
+            try {
+                val pending = server.pendingPayments()
+                val ids = pending.map { it.id }.toSet()
+                for (o in pending) if (o.id !in shown) {
+                    PaymentAlerts.show(this, o)
+                    BridgeStatus.log("Customer paying ₹${o.amountText} (${o.ref}) — waiting for you to confirm")
+                    shown += o.id
+                }
+                for (gone in shown - ids) PaymentAlerts.cancel(this, gone)
+                shown.retainAll(ids)
+            } catch (e: Exception) {
+                // The job loop already reports server problems.
+            }
+            if (!sleepQuietly(4_000L)) return
         }
     }
 

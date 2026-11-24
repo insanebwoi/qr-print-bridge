@@ -228,6 +228,10 @@ const jobs = {
   /** UPI orders still waiting for money. */
   awaitingUpi: (graceMs = 0) => all(`SELECT * FROM jobs WHERE state = 'awaiting_payment' AND pay_method = 'upi' AND pay_expires > ?`,
     [now() - graceMs]),
+  awaitingUpiFor: (printerId, graceMs = 0) => all(`SELECT * FROM jobs WHERE printer_id = ? AND state = 'awaiting_payment' AND pay_method = 'upi'
+                                AND pay_expires > ? ORDER BY created_at`, [printerId, now() - graceMs]),
+  forPrinter: (printerId, limit = 60) => all(`SELECT * FROM jobs WHERE printer_id = ? AND state NOT IN ('uploaded', 'quoted')
+                                ORDER BY created_at DESC LIMIT ?`, [printerId, limit]),
   refundsOwed: () => all(`SELECT * FROM jobs WHERE state = 'refund_owed' ORDER BY updated_at DESC`),
 
   earningsSince: (ms) => one(`SELECT COUNT(*) AS count, COALESCE(SUM(amount), 0) AS total, COALESCE(SUM(print_pages * copies), 0) AS sheets

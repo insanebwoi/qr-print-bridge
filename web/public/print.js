@@ -618,6 +618,8 @@
     refund_owed: ['bad', 'Could not print', 'You will get your money back. Tell us your UPI ID below.'],
     refund_failed: ['bad', 'Could not print', 'Please show this screen at the counter for your refund.'],
     stuck: ['bad', 'Please check the printer', 'If nothing printed, show this screen at the counter.'],
+    rejected: ['bad', 'Payment not confirmed', 'The shop did not receive this payment. If money left your account, show this screen and your UPI receipt at the counter.'],
+    expired: ['bad', 'Payment not confirmed', 'The shop did not receive this payment. If money left your account, show this screen and your UPI receipt at the counter.'],
   };
 
   function renderStatus() {
@@ -629,7 +631,7 @@
     $('stIcon').className = 'st-ico ' + kind;
     $('stIcon').innerHTML = ICONS[kind];
     $('stTitle').textContent = title;
-    $('stText').textContent = text + (job.message && kind === 'bad' ? ` (${job.message})` : '');
+    $('stText').textContent = text + (job.message && kind === 'bad' && !['expired', 'rejected'].includes(job.state) ? ` (${job.message})` : '');
     const TYPE = { document: '', small: 'Small print · ', idcard: 'ID card · ', photo: 'Photos · ' }[job.mode] || '';
     const paper = (job.options?.paper && job.options.paper !== 'a4') ? `${job.options.paper.toUpperCase()} · ` : '';
     $('stMeta').textContent = `Order ${job.id} · ${TYPE}${paper}${job.sheets} sheet${job.sheets > 1 ? 's' : ''} × ${job.copies} · ${job.color ? 'Colour' : 'B&W'} · ${job.payMethod === 'free' ? 'Free' : rupees(job.amount)}`;
