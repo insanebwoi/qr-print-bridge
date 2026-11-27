@@ -48,6 +48,10 @@ class MainActivity : Activity() {
     private lateinit var upiOn: CheckBox
     private lateinit var upiPackages: EditText
     private lateinit var upiStatus: TextView
+    private lateinit var popupOn: CheckBox
+    private lateinit var ringOn: CheckBox
+    private lateinit var fullOn: CheckBox
+    private lateinit var popupStatus: TextView
     private val refresh: () -> Unit = { render() }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -117,7 +121,10 @@ class MainActivity : Activity() {
         } else apply()
     }
 
-    override fun onResume() { super.onResume(); BridgeStatus.listen(refresh); showPrinterAddress(); render() }
+    override fun onResume() {
+        super.onResume(); BridgeStatus.listen(refresh); showPrinterAddress(); render()
+        if (settings.running) FloatingBubble.refresh(this) // permission may have just been given
+    }
 
     // The bridge may move the printer to a new address by itself (after a power cut), so the
     // address boxes are refreshed from settings, and only saved back when the owner edited them.
@@ -165,6 +172,30 @@ class MainActivity : Activity() {
             startActivity(Intent(AndroidSettings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
         }
 
+        title("Pop-ups & order alerts")
+        TextView(this).apply {
+            text = "A new order rings like a delivery app until you answer, wakes a locked phone with a full-screen " +
+                "order screen, and pops up a card over any app (even Google Pay) with ✓ Received / Not received. " +
+                "A floating bubble shows the printer's state; drag it to ✕ to hide it."
+            textSize = 13f
+        }.also { col.addView(it) }
+        popupOn = CheckBox(this).apply { text = "Floating bubble & pop-up over other apps"; isChecked = settings.floatingPopup }.also { col.addView(it) }
+        button("Allow \"Display over other apps\"") {
+            runCatching { startActivity(Intent(AndroidSettings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName"))) }
+                .onFailure { startActivity(Intent(AndroidSettings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))) }
+        }
+        ringOn = CheckBox(this).apply { text = "Keep ringing until I answer"; isChecked = settings.ringUntilAnswered }.also { col.addView(it) }
+        fullOn = CheckBox(this).apply { text = "Full-screen order alert when the phone is locked"; isChecked = settings.fullScreenAlerts }.also { col.addView(it) }
+        if (Build.VERSION.SDK_INT >= 34) button("Allow full-screen alerts") {
+            runCatching { startActivity(Intent(AndroidSettings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT, Uri.parse("package:$packageName"))) }
+        }
+        button("Order sound & notification settings") {
+            if (Build.VERSION.SDK_INT >= 26) startActivity(Intent(AndroidSettings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(AndroidSettings.EXTRA_APP_PACKAGE, packageName))
+        }
+        popupStatus = TextView(this).apply { textSize = 13f }.also { col.addView(it) }
+        button("▶ Try a demo order") { demoOrder() }
+        listOf(popupOn, ringOn, fullOn).forEach { it.setOnCheckedChangeListener { _, _ -> save(); FloatingBubble.refresh(this); render() } }
+
         title("Payment listener (direct UPI, optional)")
         TextView(this).apply {
             text = "Turn this on only on the phone that has your shop's UPI app (Google Pay / PhonePe / Paytm) " +
@@ -199,6 +230,12 @@ class MainActivity : Activity() {
         headline.text = if (settings.running) "● ${BridgeStatus.headline}" else "○ Bridge stopped"
         startStop.text = if (settings.running) "Stop bridge" else "Start bridge"
         logView.text = BridgeStatus.logText()
+        val nm = getSystemService(android.app.NotificationManager::class.java)
+        popupStatus.text = listOfNotNull(
+            if (!popupOn.isChecked) "Pop-up is off" else if (!FloatingBubble.allowed(this)) "⚠ Allow \"Display over other apps\" for the pop-up" else "✓ Pop-up on",
+            if (fullOn.isChecked && Build.VERSION.SDK_INT >= 34 && !nm.canUseFullScreenIntent()) "⚠ Allow full-screen alerts" else null,
+            if (Build.VERSION.SDK_INT >= 24 && !nm.areNotificationsEnabled()) "⚠ Notifications are off for this app" else null,
+        ).joinToString("\n")
         upiStatus.text = when {
             !upiOn.isChecked -> "Payment listener is off"
             !UpiListenerService.hasAccess(this) -> "⚠ Notification access not allowed yet"
@@ -217,6 +254,9 @@ class MainActivity : Activity() {
         settings.printerId = printerId.text.toString()
         settings.bridgeKey = bridgeKey.text.toString()
         settings.upiListener = upiOn.isChecked
+        settings.floatingPopup = popupOn.isChecked
+        settings.ringUntilAnswered = ringOn.isChecked
+        settings.fullScreenAlerts = fullOn.isChecked
         settings.upiPackages = upiPackages.text.toString()
     }
 
@@ -304,6 +344,16 @@ class MainActivity : Activity() {
         doc.finishPage(page)
         file.outputStream().use { doc.writeTo(it) }
         doc.close()
+    }
+
+    /** A pretend customer paying ₹12, so the owner can see and hear every alert. Nothing reaches the server. */
+    private fun demoOrder() {
+        save()
+        Live.init(this)
+        FloatingBubble.refresh(this)
+        Live.startDemo()
+        Toast.makeText(this, if (FloatingBubble.allowed(this) && settings.floatingPopup)
+            "Demo order: go to the home screen or lock the phone to see the alerts" else "Demo order sent — see the notification", Toast.LENGTH_LONG).show()
     }
 
     private fun askBatteryExemption() {

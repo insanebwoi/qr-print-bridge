@@ -30,7 +30,7 @@ data class OrderRow(
     }
 }
 
-data class ServerJob(val id: String, val fileUrl: String, val copies: Int, val color: Boolean, val name: String, val paper: Paper = Paper.A4)
+data class ServerJob(val id: String, val fileUrl: String, val copies: Int, val color: Boolean, val name: String, val paper: Paper = Paper.A4, val order: OrderRow? = null)
 
 /**
  * Talks to your web app's server. The bridge only ever makes outgoing requests,
@@ -129,6 +129,7 @@ class ServerClient(private val settings: Settings) {
                         color = j.optBoolean("color", false),
                         name = j.optString("name", "Job ${j.getString("id")}"),
                         paper = Paper.fromMedia(j.optString("media", Paper.A4.media)),
+                        order = j.optJSONObject("order")?.let { runCatching { OrderRow.from(it) }.getOrNull() },
                     )
                 }
                 401, 403 -> throw ServerException("Server refused the printer ID or key ($code)")
@@ -206,6 +207,6 @@ class ServerClient(private val settings: Settings) {
     }
 }
 
-object BuildConfigVersion { const val NAME = "0.5.2" }
+object BuildConfigVersion { const val NAME = "0.6.0" }
 
 class ServerException(message: String) : Exception(message)

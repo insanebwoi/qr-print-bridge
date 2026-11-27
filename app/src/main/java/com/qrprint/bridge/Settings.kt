@@ -57,6 +57,28 @@ class Settings(context: Context) {
     val upiPackageList: Set<String>
         get() = upiPackages.split(',', '\n', ' ').map { it.trim() }.filter { it.isNotEmpty() }.toSet()
 
+    /** Floating bubble and pop-up card over other apps (needs "Display over other apps"). */
+    var floatingPopup: Boolean
+        get() = prefs.getBoolean("floatingPopup", true)
+        set(v) = prefs.edit().putBoolean("floatingPopup", v).apply()
+
+    /** The new-order bell keeps ringing until Received / Not received is tapped. */
+    var ringUntilAnswered: Boolean
+        get() = prefs.getBoolean("ringUntilAnswered", true)
+        set(v) = prefs.edit().putBoolean("ringUntilAnswered", v).apply()
+
+    /** Full-screen "incoming order" screen when the phone is locked. */
+    var fullScreenAlerts: Boolean
+        get() = prefs.getBoolean("fullScreenAlerts", true)
+        set(v) = prefs.edit().putBoolean("fullScreenAlerts", v).apply()
+
+    var bubbleX: Int
+        get() = prefs.getInt("bubbleX", -1)
+        set(v) = prefs.edit().putInt("bubbleX", v).apply()
+    var bubbleY: Int
+        get() = prefs.getInt("bubbleY", -1)
+        set(v) = prefs.edit().putInt("bubbleY", v).apply()
+
     val hasPrinter get() = printerHost.isNotBlank()
     val hasServer get() = serverUrl.isNotBlank() && printerId.isNotBlank() && bridgeKey.isNotBlank()
 

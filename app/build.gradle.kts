@@ -12,8 +12,8 @@ android {
         // Android 6.0 and newer, so most old phones can run it.
         minSdk = 23
         targetSdk = 35
-        versionCode = 7
-        versionName = "0.5.2"
+        versionCode = 8
+        versionName = "0.6.0"
     }
 
     buildTypes {

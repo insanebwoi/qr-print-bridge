@@ -34,7 +34,8 @@ async function takeJob(printerId) {
   let paper = 'a4';
   try { paper = JSON.parse(j.options_json || '{}').paper || 'a4'; } catch {}
   const media = (PAPERS[paper] || PAPERS.a4).media;
-  return { id: j.id, fileUrl: `/api/bridge/jobs/${j.id}/file`, copies: j.copies, color: Boolean(j.color), name: `Order ${j.id}`, media };
+  // order: amount, reference and what it is, for the app's live order tracker and pop-up.
+  return { id: j.id, fileUrl: `/api/bridge/jobs/${j.id}/file`, copies: j.copies, color: Boolean(j.color), name: `Order ${j.id}`, media, order: orderView(j) };
 }
 
 // Test page: this printer's QR poster, so a good test print is also the poster to stick up.

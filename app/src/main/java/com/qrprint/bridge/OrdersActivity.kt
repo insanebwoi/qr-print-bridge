@@ -142,15 +142,10 @@ class OrdersActivity : Activity() {
             .setMessage(if (received) "Did ₹${o.amountText} (${o.ref}) arrive in your UPI app? The order prints right away."
                 else "Tell the customer the shop did not get ₹${o.amountText}? You can still confirm it within an hour if it arrives late.")
             .setPositiveButton(if (received) "Yes, print" else "Not received") { _, _ ->
-                Thread {
-                    val msg = try { ServerClient(settings).answerPayment(o.id, received) } catch (e: Exception) { "Could not reach the server: ${e.message}" }
-                    ui.post {
-                        Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
-                        PaymentAlerts.cancel(this, o.id)
-                        BridgeStatus.log("₹${o.amountText} ${o.ref}: $msg")
-                        load()
-                    }
-                }.start()
+                PaymentAlerts.send(this, o.id, received, "₹${o.amountText} ${o.ref}") { msg, _ ->
+                    Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+                    load()
+                }
             }
             .setNegativeButton("Cancel", null)
             .show()

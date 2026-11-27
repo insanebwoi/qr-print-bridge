@@ -11,6 +11,13 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <!-- Floating bubble and pop-up card over other apps. -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <!-- Full-screen "incoming order" alert on a locked phone, and the ringing bell. -->
+    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
+    <uses-permission android:name="android.permission.VIBRATE" />
+    <!-- Android 16 Live Updates (order progress chip in the status bar). -->
+    <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS" />
 
     <!-- Printers on the local Wi-Fi speak plain http (IPP on port 631). -->
     <application
@@ -46,6 +53,17 @@
             android:name=".OrdersActivity"
             android:exported="false"
             android:label="All prints" />
+
+        <!-- Full-screen new-order screen, shown over the lock screen while a customer is paying. -->
+        <activity
+            android:name=".IncomingOrderActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:launchMode="singleTop"
+            android:showWhenLocked="true"
+            android:turnScreenOn="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.Material.NoActionBar.Fullscreen" />
 
         <!-- "Payment received" / "Not received" buttons on the payment notification. -->
         <receiver

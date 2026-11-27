@@ -40,6 +40,9 @@ class BridgeService : Service() {
         super.onCreate()
         settings = Settings(this)
         createChannel()
+        Live.init(this)
+        OrderAlerts.createChannels(this)
+        FloatingBubble.refresh(this) // floating bubble over other apps, if allowed
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -62,6 +65,7 @@ class BridgeService : Service() {
         running = false
         jobThread?.interrupt(); beatThread?.interrupt(); payThread?.interrupt()
         releaseLocks()
+        FloatingBubble.detach()
         BridgeStatus.setHeadline("Stopped")
         BridgeStatus.log("Bridge stopped")
         super.onDestroy()
@@ -98,15 +102,20 @@ class BridgeService : Service() {
         BridgeStatus.log("Job ${job.id}: ${job.copies} cop${if (job.copies == 1) "y" else "ies"}, ${if (job.color) "colour" else "B&W"}, ${job.paper.label}")
         try {
             status("Printing job ${job.id}")
+            Live.stage(job.id, Stage.DOWNLOADING, order = job.order)
             runCatching { server.reportJob(job.id, "printing") }
             server.download(job, pdf)
-            engine.print(pdf, job.name, job.copies, job.color, job.paper) { BridgeStatus.log(it) }
+            engine.print(pdf, job.name, job.copies, job.color, job.paper,
+                progress = { stage, part, parts, note -> Live.stage(job.id, stage, part, parts, note) }) { BridgeStatus.log(it) }
             reportWithRetry(server, job.id, "done", "")
+            Live.stage(job.id, Stage.DONE)
             BridgeStatus.log("Job ${job.id} printed")
+            refreshToday(server)
         } catch (e: InterruptedException) {
             throw e
         } catch (e: Exception) {
             BridgeStatus.log("Job ${job.id} failed: ${e.message}")
+            Live.stage(job.id, Stage.FAILED, note = e.message ?: "error")
             reportWithRetry(server, job.id, "failed", e.message ?: "error")
         } finally {
             pdf.delete()
@@ -154,7 +163,12 @@ class BridgeService : Service() {
                 info.ready -> "Printer ready"
                 else -> "Printer: ${info.blockingReasons.joinToString()}"
             }
-            updateNotification("$printerText · ${BridgeStatus.headline}")
+            when {
+                info == null -> Live.printer(false, "Printer not reachable")
+                info.ready -> Live.printer(true, "Printer ready")
+                else -> Live.printer(false, OrderAlerts.friendly(info.blockingReasons))
+            }
+            updateNotification("$printerText · ${Live.todayText}")
             try { server.heartbeat(info, error) } catch (e: Exception) { /* job loop already logs server problems */ }
             if (!sleepQuietly(30_000L)) return
         }
@@ -164,22 +178,35 @@ class BridgeService : Service() {
     private fun paymentLoop() {
         val server = ServerClient(settings)
         val shown = mutableSetOf<String>()
-        PaymentAlerts.createChannels(this)
+        var rounds = 0
         while (running) {
             try {
                 val pending = server.pendingPayments()
                 val ids = pending.map { it.id }.toSet()
                 for (o in pending) if (o.id !in shown) {
-                    PaymentAlerts.show(this, o)
+                    Live.payment(o) // bell, pop-up card, full-screen alert
                     BridgeStatus.log("Customer paying ₹${o.amountText} (${o.ref}) — waiting for you to confirm")
                     shown += o.id
                 }
-                for (gone in shown - ids) PaymentAlerts.cancel(this, gone)
+                for (gone in shown - ids) Live.paymentGone(gone)
                 shown.retainAll(ids)
+                if (rounds++ % 15 == 0) refreshToday(server) // about once a minute
             } catch (e: Exception) {
                 // The job loop already reports server problems.
             }
             if (!sleepQuietly(4_000L)) return
+        }
+    }
+
+    /** Today's printed orders and money, for the bubble and the notification. */
+    private fun refreshToday(server: ServerClient) {
+        runCatching {
+            val start = java.util.Calendar.getInstance().apply {
+                set(java.util.Calendar.HOUR_OF_DAY, 0); set(java.util.Calendar.MINUTE, 0)
+                set(java.util.Calendar.SECOND, 0); set(java.util.Calendar.MILLISECOND, 0)
+            }.timeInMillis
+            val today = server.orders(200).first.filter { it.state == "done" && it.createdAt >= start }
+            Live.today(today.size, today.sumOf { it.amount.toLong() })
         }
     }
 
