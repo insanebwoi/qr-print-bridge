@@ -4,7 +4,6 @@ import android.content.Context
 import java.net.Inet4Address
 import java.net.InetSocketAddress
 import java.net.NetworkInterface
-import java.net.Socket
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -90,7 +89,7 @@ class PrinterRecovery(private val context: Context, private val settings: Settin
         try {
             val futures = hosts.map { h ->
                 pool.submit<String?> {
-                    runCatching { Socket().use { it.connect(InetSocketAddress(h, 631), 400); h } }.getOrNull()
+                    runCatching { Net.socket(h).use { it.connect(InetSocketAddress(h, 631), 400); h } }.getOrNull()
                 }
             }
             return futures.mapNotNull { runCatching { it.get(5, TimeUnit.SECONDS) }.getOrNull() }

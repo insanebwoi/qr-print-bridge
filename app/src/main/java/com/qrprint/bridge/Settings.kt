@@ -79,6 +79,25 @@ class Settings(context: Context) {
         get() = prefs.getInt("bubbleY", -1)
         set(v) = prefs.edit().putInt("bubbleY", v).apply()
 
+    /** Job results (done / failed) that could not reach the server while the phone was offline. */
+    data class PendingReport(val id: String, val state: String, val message: String)
+
+    @Synchronized fun pendingReports(): List<PendingReport> = runCatching {
+        val a = org.json.JSONArray(prefs.getString("pendingReports", "[]"))
+        (0 until a.length()).map { a.getJSONObject(it).let { o -> PendingReport(o.getString("id"), o.getString("state"), o.optString("message")) } }
+    }.getOrDefault(emptyList())
+
+    @Synchronized fun addPendingReport(id: String, state: String, message: String) =
+        savePending(pendingReports().filter { it.id != id } + PendingReport(id, state, message))
+
+    @Synchronized fun removePendingReport(id: String) = savePending(pendingReports().filter { it.id != id })
+
+    private fun savePending(list: List<PendingReport>) {
+        val a = org.json.JSONArray()
+        list.takeLast(50).forEach { a.put(org.json.JSONObject().put("id", it.id).put("state", it.state).put("message", it.message)) }
+        prefs.edit().putString("pendingReports", a.toString()).commit()
+    }
+
     val hasPrinter get() = printerHost.isNotBlank()
     val hasServer get() = serverUrl.isNotBlank() && printerId.isNotBlank() && bridgeKey.isNotBlank()
 

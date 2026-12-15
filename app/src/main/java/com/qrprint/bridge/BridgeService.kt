@@ -10,7 +10,9 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.net.wifi.WifiManager
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
@@ -24,6 +26,10 @@ import java.io.File
  *   - jobs:      waits for paid jobs from the server and prints them
  *   - heartbeat: every 30 s tells the server whether the printer is ready
  *   - payments:  every few seconds checks for customers on the UPI screen and rings (PaymentAlerts)
+ *
+ * It heals itself: a watchdog restarts any worker that died, every loop wakes as soon as Wi-Fi or
+ * the internet is back ([Wake]), jobs wait for the printer instead of failing, and results that
+ * could not be sent while offline are kept and sent later.
  */
 class BridgeService : Service() {
     @Volatile private var running = false
@@ -33,6 +39,9 @@ class BridgeService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
     private lateinit var settings: Settings
+    private val main = Handler(Looper.getMainLooper())
+    /** Set by the heartbeat: jobs are only collected while the printer can print them. */
+    @Volatile private var printerReady = false
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -40,6 +49,7 @@ class BridgeService : Service() {
         super.onCreate()
         settings = Settings(this)
         createChannel()
+        Net.init(this)
         Live.init(this)
         OrderAlerts.createChannels(this)
         FloatingBubble.refresh(this) // floating bubble over other apps, if allowed
@@ -52,17 +62,47 @@ class BridgeService : Service() {
         if (!running) {
             running = true
             acquireLocks()
-            jobThread = Thread(::jobLoop, "bridge-jobs").apply { start() }
-            beatThread = Thread(::heartbeatLoop, "bridge-heartbeat").apply { start() }
-            payThread = Thread(::paymentLoop, "bridge-payments").apply { start() }
+            startWorkers()
+            main.postDelayed(watchdog, 60_000)
+            KeepAlive.schedule(this)
             BridgeStatus.log("Bridge started")
+        } else {
+            startWorkers() // started again (keep-alive alarm, app opened): revive anything that died
         }
         // If Android ever kills the service, ask it to start us again.
         return START_STICKY
     }
 
+    /** Starts any of the three workers that isn't running. */
+    @Synchronized private fun startWorkers() {
+        if (!running) return
+        fun alive(t: Thread?) = t?.isAlive == true
+        if (!alive(jobThread)) {
+            if (jobThread != null) BridgeStatus.log("Job worker had stopped — restarted it")
+            jobThread = Thread(::jobLoop, "bridge-jobs").apply { start() }
+        }
+        if (!alive(beatThread)) {
+            if (beatThread != null) BridgeStatus.log("Printer check had stopped — restarted it")
+            beatThread = Thread(::heartbeatLoop, "bridge-heartbeat").apply { start() }
+        }
+        if (!alive(payThread)) {
+            if (payThread != null) BridgeStatus.log("Payment check had stopped — restarted it")
+            payThread = Thread(::paymentLoop, "bridge-payments").apply { start() }
+        }
+    }
+
+    /** Every minute: restart any worker that died, so the bridge never needs a manual restart. */
+    private val watchdog = object : Runnable {
+        override fun run() {
+            if (!running) return
+            startWorkers()
+            main.postDelayed(this, 60_000)
+        }
+    }
+
     override fun onDestroy() {
         running = false
+        main.removeCallbacks(watchdog)
         jobThread?.interrupt(); beatThread?.interrupt(); payThread?.interrupt()
         releaseLocks()
         FloatingBubble.detach()
@@ -77,22 +117,31 @@ class BridgeService : Service() {
         // Leftovers from a crash or power cut are deleted on start.
         work.listFiles()?.forEach { it.delete() }
         val engine = PrintEngine(settings, work)
-        var backoff = 5_000L
+        var backoff = 3_000L
 
         while (running) {
             try {
+                // Results that could not be sent while offline go first (they decide refunds).
+                flushReports(server)
+                // Leave paid jobs on the server while the printer is off or out of paper:
+                // they are collected the moment it is ready again (the server refunds after 20 min).
+                if (!printerReady) {
+                    status("Waiting for the printer")
+                    if (!sleepQuietly(5_000L)) return
+                    continue
+                }
                 status("Waiting for jobs")
                 val job = server.nextJob()
-                backoff = 5_000L
+                backoff = 3_000L
                 if (job == null) continue
                 handle(job, server, engine, work)
             } catch (e: InterruptedException) {
                 return
-            } catch (e: Exception) {
+            } catch (e: Throwable) { // also errors like out-of-memory: the worker must keep going
                 status("Server not reachable — retrying")
-                BridgeStatus.log("Server: ${e.message}")
-                sleepQuietly(backoff)
-                backoff = (backoff * 2).coerceAtMost(60_000L)
+                BridgeStatus.log("Server: ${e.message ?: e.javaClass.simpleName}")
+                if (!sleepQuietly(backoff)) return
+                backoff = (backoff * 2).coerceAtMost(30_000L)
             }
         }
     }
@@ -104,31 +153,61 @@ class BridgeService : Service() {
             status("Printing job ${job.id}")
             Live.stage(job.id, Stage.DOWNLOADING, order = job.order)
             runCatching { server.reportJob(job.id, "printing") }
-            server.download(job, pdf)
+            downloadWithRetry(server, job, pdf)
+            // If the printer goes off mid-way, wait up to 12 min for it (the server flags a job after 30).
             engine.print(pdf, job.name, job.copies, job.color, job.paper,
-                progress = { stage, part, parts, note -> Live.stage(job.id, stage, part, parts, note) }) { BridgeStatus.log(it) }
+                progress = { stage, part, parts, note -> Live.stage(job.id, stage, part, parts, note) },
+                waitForPrinterMs = 12 * 60_000L) { BridgeStatus.log(it) }
             reportWithRetry(server, job.id, "done", "")
             Live.stage(job.id, Stage.DONE)
             BridgeStatus.log("Job ${job.id} printed")
             refreshToday(server)
         } catch (e: InterruptedException) {
             throw e
-        } catch (e: Exception) {
-            BridgeStatus.log("Job ${job.id} failed: ${e.message}")
-            Live.stage(job.id, Stage.FAILED, note = e.message ?: "error")
-            reportWithRetry(server, job.id, "failed", e.message ?: "error")
+        } catch (e: Throwable) {
+            val why = e.message ?: e.javaClass.simpleName
+            BridgeStatus.log("Job ${job.id} failed: $why")
+            Live.stage(job.id, Stage.FAILED, note = why)
+            reportWithRetry(server, job.id, "failed", why)
         } finally {
             pdf.delete()
         }
     }
 
-    /** The final result matters (it decides refunds), so keep trying for a while. */
+    /** The file can fail to download during a Wi-Fi drop: keep trying for up to 5 minutes. */
+    private fun downloadWithRetry(server: ServerClient, job: ServerJob, into: File) {
+        val deadline = System.currentTimeMillis() + 5 * 60_000L
+        var wait = 3_000L
+        while (true) {
+            try { server.download(job, into); return } catch (e: Exception) {
+                if (e is ServerException || System.currentTimeMillis() + wait > deadline) throw e
+                BridgeStatus.log("Download interrupted (${e.message}) — trying again")
+                if (!sleepQuietly(wait)) throw InterruptedException()
+                wait = (wait * 2).coerceAtMost(30_000L)
+            }
+        }
+    }
+
+    /**
+     * The final result matters (it decides refunds). Tries a few times now; if the phone is
+     * offline, the result is saved and sent as soon as the server can be reached again.
+     */
     private fun reportWithRetry(server: ServerClient, id: String, state: String, message: String) {
-        repeat(10) { attempt ->
+        repeat(3) { attempt ->
             try { server.reportJob(id, state, message); return } catch (e: Exception) {
                 BridgeStatus.log("Could not report job $id ($state), try ${attempt + 1}: ${e.message}")
-                sleepQuietly(5_000L * (attempt + 1))
+                if (!sleepQuietly(3_000L * (attempt + 1))) return@repeat
             }
+        }
+        settings.addPendingReport(id, state, message)
+        BridgeStatus.log("Saved the result of job $id — it will be sent when the internet is back")
+    }
+
+    private fun flushReports(server: ServerClient) {
+        for (r in settings.pendingReports()) {
+            server.reportJob(r.id, r.state, r.message) // throws while still offline: kept for next time
+            settings.removePendingReport(r.id)
+            BridgeStatus.log("Sent the saved result of job ${r.id} (${r.state}) ✓")
         }
     }
 
@@ -137,7 +216,9 @@ class BridgeService : Service() {
         val recovery = PrinterRecovery(this, settings)
         var unreachableSince = 0L
         var lastSearch = 0L
-        while (running) {
+        var lastBeat = 0L
+        var lastSentReady: Boolean? = null
+        while (running) try {
             var info: PrinterInfo? = null
             var error: String? = null
             try {
@@ -147,17 +228,24 @@ class BridgeService : Service() {
             }
             val now = System.currentTimeMillis()
             if (info != null) {
+                if (unreachableSince != 0L) BridgeStatus.log("Printer is reachable again ✓")
                 unreachableSince = 0L
                 rememberIdentity(info)
             } else {
-                if (unreachableSince == 0L) unreachableSince = now
-                // Gone for a minute: it may be back with a new IP address (power cut, router/hotspot restart).
-                if (now - unreachableSince >= 60_000L && now - lastSearch >= 120_000L) {
+                if (unreachableSince == 0L) {
+                    unreachableSince = now
+                    BridgeStatus.log("Printer not reachable — checking again every 10 s")
+                }
+                // Gone for 30 s: it may be back with a new IP address (power cut, router/hotspot restart).
+                if (now - unreachableSince >= 30_000L && now - lastSearch >= 60_000L) {
                     lastSearch = now
                     info = searchForPrinter(recovery)
                     if (info != null) { error = null; unreachableSince = 0L }
                 }
             }
+            val ready = info?.ready == true
+            if (ready && !printerReady) Wake.poke() // let the job worker collect waiting jobs now
+            printerReady = ready
             val printerText = when {
                 info == null -> "Printer not reachable"
                 info.ready -> "Printer ready"
@@ -169,8 +257,19 @@ class BridgeService : Service() {
                 else -> Live.printer(false, OrderAlerts.friendly(info.blockingReasons))
             }
             updateNotification("$printerText · ${Live.todayText}")
-            try { server.heartbeat(info, error) } catch (e: Exception) { /* job loop already logs server problems */ }
-            if (!sleepQuietly(30_000L)) return
+            // Tell the server every 30 s, and at once when the printer comes or goes, so customers
+            // can order again straight away. A failed send is retried on the next round.
+            if (now - lastBeat >= 25_000L || ready != lastSentReady) {
+                try { server.heartbeat(info, error); lastBeat = now; lastSentReady = ready }
+                catch (e: Exception) { /* job loop already logs server problems */ }
+            }
+            // Check often while something is wrong, so recovery is quick.
+            val next = if (info == null || lastBeat != now) 10_000L else 30_000L
+            if (!sleepQuietly(next)) return
+        } catch (e: Throwable) {
+            if (e is InterruptedException) return
+            BridgeStatus.log("Printer check error: ${e.message ?: e.javaClass.simpleName}")
+            if (!sleepQuietly(10_000L)) return
         }
     }
 
@@ -191,7 +290,9 @@ class BridgeService : Service() {
                 for (gone in shown - ids) Live.paymentGone(gone)
                 shown.retainAll(ids)
                 if (rounds++ % 15 == 0) refreshToday(server) // about once a minute
-            } catch (e: Exception) {
+            } catch (e: InterruptedException) {
+                return
+            } catch (e: Throwable) {
                 // The job loop already reports server problems.
             }
             if (!sleepQuietly(4_000L)) return
@@ -236,7 +337,8 @@ class BridgeService : Service() {
         BridgeStatus.setHeadline(text)
     }
 
-    private fun sleepQuietly(ms: Long): Boolean = try { Thread.sleep(ms); true } catch (e: InterruptedException) { false }
+    /** Sleeps, but wakes early when Wi-Fi or the internet comes back. False = stopping. */
+    private fun sleepQuietly(ms: Long): Boolean = running && Wake.sleep(ms)
 
     private fun acquireLocks() {
         val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
@@ -292,6 +394,7 @@ class BridgeService : Service() {
 
         fun stop(context: Context) {
             Settings(context).running = false
+            KeepAlive.cancel(context)
             context.stopService(Intent(context, BridgeService::class.java))
         }
     }

@@ -148,6 +148,7 @@ data class PrinterInfo(
     val media: List<String> = emptyList(),   // paper sizes it supports, e.g. iso_a4_210x297mm
     val stateMessage: String = "",
     val uuid: String = "",                   // printer-uuid: stays the same when the IP address changes
+    val upTime: Int = -1,                    // printer-up-time in seconds: goes back down when the printer restarts
 ) {
     /** Reasons that mean a job would not print right now. */
     val blockingReasons: List<String>
@@ -173,7 +174,7 @@ class IppClient(host: String, port: Int = 631, path: String = "ipp/print", priva
                 "document-format-supported", "print-color-mode-supported",
                 "pwg-raster-document-resolution-supported", "copies-supported",
                 "marker-names", "marker-colors", "marker-types", "marker-levels", "marker-low-levels",
-                "printer-state-message", "media-supported", "printer-uuid")
+                "printer-state-message", "media-supported", "printer-uuid", "printer-up-time")
             .bytes()
         val res = send(req, null)
         if (!res.ok) throw IppException("Printer refused the status request (0x%04x)".format(res.status))
@@ -190,6 +191,7 @@ class IppClient(host: String, port: Int = 631, path: String = "ipp/print", priva
             stateMessage = res.string("printer-state-message") ?: "",
             media = res.strings("media-supported"),
             uuid = res.string("printer-uuid") ?: "",
+            upTime = res.int("printer-up-time") ?: -1,
         )
     }
 
@@ -228,7 +230,10 @@ class IppClient(host: String, port: Int = 631, path: String = "ipp/print", priva
         return res.int("job-id") ?: throw IppException("Printer gave no job id")
     }
 
-    /** IPP job states: 3 pending, 4 held, 5 processing, 6 stopped, 7 canceled, 8 aborted, 9 completed. */
+    /**
+     * IPP job states: 3 pending, 4 held, 5 processing, 6 stopped, 7 canceled, 8 aborted, 9 completed.
+     * [JOB_UNKNOWN] when the printer has no such job (finished long ago, or the printer restarted).
+     */
     fun jobState(jobId: Int): Int {
         val req = IppRequest(IppOp.GET_JOB_ATTRIBUTES, requestId++)
             .header(printerUri)
@@ -236,17 +241,23 @@ class IppClient(host: String, port: Int = 631, path: String = "ipp/print", priva
             .string(IppTag.KEYWORD, "requested-attributes", "job-state")
             .bytes()
         val res = send(req, null)
+        if (!res.ok) return JOB_UNKNOWN
         return res.int("job-state") ?: 9
     }
 
+    companion object { const val JOB_UNKNOWN = -2 }
+
     private fun send(body: ByteArray, document: File?): IppResponse {
-        val conn = URL(httpUrl).openConnection() as HttpURLConnection
+        // Over the Wi-Fi the printer is on, even when Android prefers mobile data for the internet.
+        val conn = Net.open(URL(httpUrl))
         try {
             conn.requestMethod = "POST"
             conn.doOutput = true
             conn.connectTimeout = connectTimeoutMs
             conn.readTimeout = 120_000
             conn.setRequestProperty("Content-Type", "application/ipp")
+            // A fresh connection each time: a kept-open one goes dead when the printer restarts.
+            conn.setRequestProperty("Connection", "close")
             // A fixed length (not chunked) is accepted by the widest range of printers.
             conn.setFixedLengthStreamingMode(body.size.toLong() + (document?.length() ?: 0L))
             conn.outputStream.use { os ->

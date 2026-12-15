@@ -90,6 +90,11 @@
             </intent-filter>
         </service>
 
+        <!-- Every 15 minutes: starts the bridge again if Android stopped it. -->
+        <receiver
+            android:name=".KeepAlive"
+            android:exported="false" />
+
         <receiver
             android:name=".BootReceiver"
             android:exported="true">
