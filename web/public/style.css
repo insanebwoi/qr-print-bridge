@@ -165,3 +165,13 @@ a.btn { text-decoration: none; text-align: center; }
 .adj-all input { width: 18px; height: 18px; }
 
 @media (prefers-reduced-motion: reduce) { .st-ico.busy svg { animation: none; } }
+
+/* Payment method choice (UPI direct or Razorpay) */
+.paym { display: grid; gap: 8px; margin: 4px 0 12px; }
+.paym-o { display: flex; align-items: center; gap: 12px; padding: 12px 14px; border: 2px solid var(--line); border-radius: 12px; cursor: pointer; }
+.paym-o:has(input:checked) { border-color: var(--accent); background: #eff6ff; }
+.paym-o input { accent-color: var(--accent); width: 18px; height: 18px; margin: 0; flex: none; }
+.paym-o span { display: flex; flex-direction: column; line-height: 1.3; }
+.paym-o small { color: var(--muted); font-size: 13px; }
+.legal { margin-top: 6px; font-size: 13px; }
+.legal a { color: var(--muted); }

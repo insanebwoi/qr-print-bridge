@@ -19,8 +19,8 @@ async function testModeUntil() {
 const setTestMode = (minutes) => meta.set('test_mode_until', minutes > 0 ? Date.now() + minutes * 60_000 : 0);
 
 /** Called from payment verification, the webhook, UPI matching or fake payments. Safe to call twice. */
-async function markPaid(job, paymentId) {
-  const moved = await jobs.transition(job.id, ['awaiting_payment', 'expired', 'rejected'], 'paid', { payment_id: paymentId, paid_at: Date.now() });
+async function markPaid(job, paymentId, extra = {}) {
+  const moved = await jobs.transition(job.id, ['awaiting_payment', 'expired', 'rejected'], 'paid', { ...extra, payment_id: paymentId, paid_at: Date.now() });
   if (!moved) return false;
   log(`job ${job.id} paid ₹${job.amount / 100} (${paymentId})`);
   // If the upload was already cleaned up while the customer was paying, there is nothing to print.

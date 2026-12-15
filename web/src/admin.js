@@ -100,7 +100,7 @@ const paperSizesFrom = (body) => {
 const STATE_CLASS = { done: 'ok', failed: 'bad', refunded: 'bad', refund_failed: 'bad', refund_owed: 'bad', stuck: 'bad', rejected: 'bad' };
 
 async function upiSection() {
-  if (config.paymentMode !== 'upi') return '';
+  if (!config.paymentMethods.includes('upi')) return '';
   const owed = await jobs.refundsOwed();
   const owedRows = owed.map((j) => {
     const link = j.refund_vpa ? `upi://pay?${new URLSearchParams({ pa: j.refund_vpa, am: (j.amount / 100).toFixed(2), cu: 'INR', tn: `Refund ${j.id}` })}` : '';
@@ -138,15 +138,19 @@ router.get('/admin', async (req, res) => {
 
   const warnings = [];
   if (!config.paymentsConfigured && !testUntil) {
-    warnings.push(config.paymentMode === 'upi' ? 'UPI_ID is not set — customers cannot pay yet.' : 'Razorpay keys are not set — customers cannot pay yet.');
+    warnings.push('No payment method is set up — customers cannot pay yet. Add UPI_ID and/or the Razorpay keys.');
   }
-  if (config.paymentMode === 'upi' && config.paymentsConfigured && list.some((p) => !p.free && printers.payCheck(p) !== 'manual')) {
+  if (config.paymentMethods.includes('upi') && list.some((p) => !p.free && printers.payCheck(p) !== 'manual')) {
     const lastEvent = (await upiEvents.recent(1))[0];
     if (!lastEvent || Date.now() - lastEvent.created_at > 24 * 3600_000) {
       warnings.push('Direct UPI: no payment notification received in the last 24 hours. Check that a bridge phone has "Payment listener" switched on.');
     }
   }
-  if (config.paymentMode === 'razorpay' && config.paymentsConfigured && !config.razorpay.webhookSecret) warnings.push('Razorpay webhook secret not set. Payments still work, but a customer who closes the page mid-payment may need a manual check.');
+  if (config.paymentMethods.includes('razorpay')) {
+    if (!config.razorpay.webhookSecret) warnings.push('Razorpay webhook secret not set. Payments still work, but a customer who closes the page mid-payment may need a manual check.');
+    if (!config.razorpayLive) warnings.push('Razorpay is in TEST mode (rzp_test_ key): no real money is collected. Switch to rzp_live_ keys after Razorpay activates your account.');
+    if (!config.contact.email || !config.contact.phone || !config.contact.address) warnings.push('Razorpay needs your contact details on the site: set CONTACT_EMAIL, CONTACT_PHONE and SHOP_ADDRESS (shown on /contact, /terms, /refunds).');
+  }
 
   const counters = {};
   for (const p of list) {

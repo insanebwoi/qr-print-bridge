@@ -39,7 +39,7 @@ function setupProblems() {
   if (!config.dbUrl) p.push('Database: add TURSO_DATABASE_URL and TURSO_AUTH_TOKEN (Vercel → Settings → Environment Variables, or connect Turso from the Vercel Marketplace).');
   if (config.onVercel && storage.kind !== 'vercel-blob') p.push('File storage: create a Blob store (Vercel → Storage → Blob, access Private) and connect it to this project, which adds BLOB_READ_WRITE_TOKEN.');
   if (!config.adminPassword) p.push('Admin: add ADMIN_PASSWORD.');
-  if (!config.paymentsConfigured && !config.fakePayments) p.push(config.paymentMode === 'upi' ? 'Payments: add UPI_ID (and UPI_NAME).' : 'Payments: add RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET, or UPI_ID for direct UPI.');
+  if (!config.paymentsConfigured && !config.fakePayments) p.push('Payments: add UPI_ID (and UPI_NAME) for direct UPI, and/or RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET for Razorpay.');
   return p;
 }
 
@@ -52,6 +52,9 @@ app.get('/', (req, res) => {
   if (!problems.length) return res.type('text').send(`${config.shopName}: scan the QR code on a printer to print.`);
   res.status(200).type('text').send(`${config.shopName} — setup not finished:\n\n- ${problems.join('\n- ')}\n\nAfter adding settings, redeploy.`);
 });
+
+// Terms, privacy, refund and contact pages: static text, no database needed.
+app.use(require('./legal'));
 
 // Every other route needs the database; create tables on first use and explain if it isn't set up.
 app.use(async (req, res, next) => {

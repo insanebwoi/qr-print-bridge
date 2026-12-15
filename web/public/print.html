@@ -175,6 +175,10 @@
       </div>
       <div class="total-v" id="totalValue">…</div>
     </div>
+    <div class="paym" id="payMethods" role="radiogroup" aria-label="Pay with" hidden>
+      <label class="paym-o"><input type="radio" name="paym" value="upi" checked><span><b>UPI app</b><small>GPay, PhonePe, Paytm · no extra charge</small></span></label>
+      <label class="paym-o"><input type="radio" name="paym" value="razorpay"><span><b>Card · UPI · Net banking</b><small>Secure checkout by Razorpay</small></span></label>
+    </div>
     <button class="btn" id="payBtn" disabled>Pay</button>
     <button class="link" id="restartBtn" type="button">Choose a different file</button>
   </section>
@@ -192,6 +196,7 @@
     <div class="upi-to">To <b id="upiName"></b> · <span id="upiVpa"></span><br>Reference <b id="upiRef"></b></div>
     <div class="upi-wait"><span class="dot"></span> Waiting for your payment… <span id="upiTimer"></span></div>
     <p class="muted small">After paying, come back to this page. Printing starts by itself as soon as the shop sees your payment, usually within a minute.</p>
+    <button class="link" id="upiSwitch" type="button" hidden>Pay by card or net banking instead</button>
   </section>
 
   <!-- Step 3: status -->
@@ -208,7 +213,9 @@
     <button class="btn ghost" id="newBtn" type="button" hidden>Print something else</button>
   </section>
 
-  <footer class="foot" id="foot">Files are deleted as soon as they print.</footer>
+  <footer class="foot"><span id="foot">Files are deleted as soon as they print.</span>
+    <nav class="legal"><a href="/terms">Terms</a> · <a href="/refunds">Refunds</a> · <a href="/privacy">Privacy</a> · <a href="/contact">Contact</a></nav>
+  </footer>
 </main>
 
 <!-- Crop & straighten editor -->

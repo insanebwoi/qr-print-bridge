@@ -104,7 +104,14 @@ Limits on Vercel:
 
 ## Going live
 
-1. **Razorpay** (skip if you use direct UPI)
+1. **Razorpay** (cards, net banking, wallets and any UPI app; works next to direct UPI)
+   - With both `UPI_ID` and the Razorpay keys set, customers choose: "UPI app" (no fee) or
+     "Card · UPI · Net banking" (Razorpay). `PAYMENT_MODE=upi`, `razorpay` or `both` forces one;
+     leave it unset to offer every method that is set up.
+   - Set `CONTACT_EMAIL`, `CONTACT_PHONE`, `SHOP_ADDRESS` (and `BUSINESS_NAME` if the legal name differs
+     from `SHOP_NAME`). They appear on `/terms`, `/refunds`, `/privacy` and `/contact`, which Razorpay
+     checks before activating the account. Give Razorpay those four links.
+   - A Razorpay payment for an order that was already paid by UPI is refunded automatically.
    - Create an account and finish KYC.
    - Enable **automatic capture** of payments.
    - Put the API keys in `.env`: `rzp_test_…` first, `rzp_live_…` when ready.

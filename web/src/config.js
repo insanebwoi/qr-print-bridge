@@ -54,10 +54,20 @@ const config = {
 };
 
 config.razorpayConfigured = Boolean(config.razorpay.keyId && config.razorpay.keySecret);
+config.razorpayLive = config.razorpay.keyId.startsWith('rzp_live_');
 config.upiConfigured = /^[\w.\-]{2,256}@[a-zA-Z]{2,64}$/.test(config.upi.vpa);
-// PAYMENT_MODE=upi | razorpay. Default: UPI if a UPI ID is set, else Razorpay.
-config.paymentMode = env.PAYMENT_MODE === 'razorpay' || env.PAYMENT_MODE === 'upi'
-  ? env.PAYMENT_MODE : (config.upiConfigured ? 'upi' : 'razorpay');
-config.paymentsConfigured = config.paymentMode === 'upi' ? config.upiConfigured : config.razorpayConfigured;
+// PAYMENT_MODE=upi | razorpay | both. Default: every method that has its settings filled in.
+const wanted = { upi: ['upi'], razorpay: ['razorpay'], both: ['upi', 'razorpay'] }[env.PAYMENT_MODE] || ['upi', 'razorpay'];
+config.paymentMethods = wanted.filter((m) => (m === 'upi' ? config.upiConfigured : config.razorpayConfigured));
+config.paymentMode = config.paymentMethods.length === 2 ? 'both'
+  : config.paymentMethods[0] || (env.PAYMENT_MODE === 'upi' ? 'upi' : env.PAYMENT_MODE === 'razorpay' ? 'razorpay' : (config.upiConfigured ? 'upi' : 'razorpay'));
+config.paymentsConfigured = config.paymentMethods.length > 0;
+// Shown on the terms, refund and contact pages (Razorpay checks these before turning on live payments).
+config.contact = {
+  email: (env.CONTACT_EMAIL || '').trim(),
+  phone: (env.CONTACT_PHONE || '').trim(),
+  address: (env.SHOP_ADDRESS || '').trim(),
+  owner: (env.BUSINESS_NAME || env.SHOP_NAME || 'QR Print').trim(),
+};
 
 module.exports = config;

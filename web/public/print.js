@@ -548,7 +548,8 @@
       if (!quoteOk) await runQuote();
       else await quoting;
       if (!quoteOk) throw new Error($('totalDetail').textContent || 'Please check the options.');
-      const order = await api(`/api/jobs/${job.id}/order`, { method: 'POST' });
+      const method = document.querySelector('input[name="paym"]:checked')?.value || '';
+      const order = await startOrder($('payMethods').hidden ? '' : method);
       if (order.free) { job = order.job; return startStatus(); }
 
       if (order.fake) {
@@ -558,7 +559,21 @@
       }
 
       if (order.upi) return showUpi(order.upi);
+      await razorpayCheckout(order);
+      startStatus();
+    } catch (e) {
+      alertBox(e.message, true);
+      btn.disabled = false; btn.textContent = label;
+      if (/^Prices were just updated/.test(e.message)) requestQuote(0); // show the new total and preview
+    }
+  });
 
+  const startOrder = (method) => api(`/api/jobs/${job.id}/order`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(method ? { method } : {}),
+  });
+
+  /** Opens Razorpay Checkout; resolves once the server has verified the payment. */
+  async function razorpayCheckout(order) {
       await loadCheckout();
       await new Promise((resolve, reject) => {
         const rz = new window.Razorpay({
@@ -578,12 +593,22 @@
         rz.on('payment.failed', (r) => reject(new Error(r?.error?.description || 'Payment failed. You can try again.')));
         rz.open();
       });
+  }
+
+  // On the UPI screen: switch to Razorpay (card, net banking, other UPI) for the same order.
+  $('upiSwitch').addEventListener('click', async () => {
+    const b = $('upiSwitch');
+    b.disabled = true; alertBox('');
+    try {
+      const order = await startOrder('razorpay');
+      clearInterval(pollTimer); clearInterval(upiTimer);
+      await razorpayCheckout(order);
       startStatus();
     } catch (e) {
       alertBox(e.message, true);
-      btn.disabled = false; btn.textContent = label;
-      if (/^Prices were just updated/.test(e.message)) requestQuote(0); // show the new total and preview
-    }
+      // Back to the UPI screen, still watching for a UPI payment.
+      try { showUpi((await startOrder('upi')).upi); } catch {}
+    } finally { b.disabled = false; }
   });
 
   // ── Step 3b: direct UPI ──
@@ -596,6 +621,7 @@
     $('upiName').textContent = u.name;
     $('upiVpa').textContent = u.vpa;
     $('upiRef').textContent = u.ref;
+    $('upiSwitch').hidden = !(cfg.paymentMethods || []).includes('razorpay') || cfg.testMode;
     try { localStorage.setItem(STORE, job.id); } catch {}
 
     clearInterval(upiTimer);
@@ -722,12 +748,15 @@
   // ── Start ──
   (async () => {
     cfg = await api('/api/config').catch(() => ({}));
-    if (cfg.paymentMode === 'razorpay' && !cfg.testMode) $('foot').textContent += ' Card and UPI details are handled by Razorpay.';
+    const methods = cfg.paymentMethods || [];
+    if (methods.includes('razorpay') && !cfg.testMode) $('foot').textContent += ' Card and bank details are handled by Razorpay.';
+    // Both methods on: let the customer choose. UPI first (no gateway fee for the shop).
+    $('payMethods').hidden = !(methods.length > 1) || cfg.testMode;
     $('testBar').hidden = !cfg.testMode;
     if (cfg.shopName) { $('shopName').textContent = cfg.shopName; document.title = `${cfg.shopName} — Print`; }
     if (!(await loadPrinter())) return;
     setInterval(loadPrinter, 15000);
-    if (printer.free) $('foot').textContent = 'Free printing. Files are deleted as soon as they print.';
+    if (printer.free) { $('foot').textContent = 'Free printing. Files are deleted as soon as they print.'; $('payMethods').hidden = true; }
     setupApp();
 
     // Opened from "Share → Print" (WhatsApp, Gallery, Files…) or a server-side share.
@@ -752,7 +781,7 @@
         job = (await api(`/api/jobs/${saved}`)).job;
         if (STATES[job.state]) return startStatus();
         if (job.state === 'awaiting_payment' && job.payMethod === 'upi') {
-          return showUpi((await api(`/api/jobs/${job.id}/order`, { method: 'POST' })).upi);
+          return showUpi((await startOrder('upi')).upi);
         }
       } catch {}
     }

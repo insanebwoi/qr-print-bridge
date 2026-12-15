@@ -65,6 +65,7 @@ router.get('/api/config', async (req, res) => {
   const until = await testModeUntil();
   res.json({
     shopName: config.shopName, paymentsConfigured: config.paymentsConfigured, paymentMode: config.paymentMode,
+    paymentMethods: config.paymentMethods,
     maxUploadMb: config.maxUploadMb, testMode: until > 0, testModeUntil: Number.isFinite(until) ? until : null,
   });
 });
@@ -255,7 +256,7 @@ router.post('/api/jobs/:id/quote', express.json(), async (req, res) => {
 });
 
 // 3. Pay: refuse when the printer can't print right now, so nobody pays for nothing.
-router.post('/api/jobs/:id/order', async (req, res) => {
+router.post('/api/jobs/:id/order', express.json({ limit: '4kb' }), async (req, res) => {
   const j = await findJob(req, res); if (!j) return;
   if (!['quoted', 'awaiting_payment'].includes(j.state)) return res.status(409).json({ error: 'This order is not ready for payment.' });
   const p = await printers.get(j.printer_id);
@@ -287,19 +288,27 @@ router.post('/api/jobs/:id/order', async (req, res) => {
   }
   if (!config.paymentsConfigured) return res.status(503).json({ error: 'Online payment is not set up yet.' });
 
-  if (config.paymentMode === 'upi') {
+  // The customer picks UPI or Razorpay when both are on. Reopening the page resumes the method already started.
+  const methods = config.paymentMethods;
+  const asked = String(req.body?.method || '');
+  const method = methods.includes(asked) ? asked
+    : (j.state === 'awaiting_payment' && methods.includes(j.pay_method) ? j.pay_method : methods[0]);
+
+  if (method === 'upi') {
     try {
-      return res.json({ upi: await upi.startPayment(j) });
+      return res.json({ upi: await upi.startPayment(j), methods });
     } catch (e) {
       return res.status(503).json({ error: e.message });
     }
   }
 
   try {
-    const order = await payments.createOrder(j);
-    await jobs.set(j.id, { state: 'awaiting_payment', pay_method: 'razorpay', order_id: order.id });
+    // Coming from the UPI screen: drop the few extra paise that made the UPI amount unique.
+    const amount = j.quote_amount || j.amount;
+    const order = await payments.createOrder({ ...j, amount });
+    await jobs.set(j.id, { state: 'awaiting_payment', pay_method: 'razorpay', order_id: order.id, amount, pay_expires: 0 });
     res.json({
-      keyId: config.razorpay.keyId, orderId: order.id, amount: order.amount,
+      keyId: config.razorpay.keyId, orderId: order.id, amount: order.amount, methods,
       name: config.shopName, description: `${j.print_pages} page${j.print_pages > 1 ? 's' : ''} × ${j.copies} · ${j.color ? 'Colour' : 'B&W'}`,
     });
   } catch (e) {
@@ -308,6 +317,20 @@ router.post('/api/jobs/:id/order', async (req, res) => {
   }
 });
 
+/**
+ * Settles a Razorpay payment the server has checked. If the order was already paid another way
+ * (say the customer switched to UPI and paid there too), the Razorpay money goes straight back.
+ */
+async function settleRazorpay(j, pay) {
+  // The customer may have switched to the UPI screen after opening Razorpay: record it as a Razorpay payment.
+  if (await markPaid(j, pay.id, { pay_method: 'razorpay', amount: pay.amount, upi_ref: null, pay_expires: 0 })) return true;
+  const now = await jobs.get(j.id);
+  if (now && now.payment_id === pay.id) return true; // already counted (verify + webhook both ran)
+  log(`job ${j.id}: extra Razorpay payment ${pay.id}, refunding`);
+  try { await payments.refund(pay.id, pay.amount, j.id); } catch (e) { log(`job ${j.id} REFUND of extra payment ${pay.id} FAILED: ${e.message}`); }
+  return false;
+}
+
 // 4a. Checkout finished on the phone: verify the signature on the server before trusting it.
 router.post('/api/jobs/:id/verify', express.json(), async (req, res) => {
   const j = await findJob(req, res); if (!j) return;
@@ -315,16 +338,17 @@ router.post('/api/jobs/:id/verify', express.json(), async (req, res) => {
   if (!orderId || orderId !== j.order_id || !payments.verifyCheckoutSignature(orderId, paymentId, sig)) {
     return res.status(400).json({ error: 'Payment could not be verified. If money was taken, it will be refunded.' });
   }
+  let pay = { id: paymentId, amount: j.quote_amount || j.amount };
   try {
     // Double-check amount and status with Razorpay itself.
-    const pay = await payments.getPayment(paymentId);
-    if (pay.order_id !== j.order_id || pay.amount !== j.amount || !['captured', 'authorized'].includes(pay.status)) {
+    pay = await payments.getPayment(paymentId);
+    if (pay.order_id !== j.order_id || pay.amount !== (j.quote_amount || j.amount) || !['captured', 'authorized'].includes(pay.status)) {
       return res.status(400).json({ error: 'Payment does not match this order.' });
     }
   } catch (e) {
     log('payment lookup failed, trusting signature', e.message);
   }
-  await markPaid(j, paymentId);
+  await settleRazorpay(j, pay);
   res.json({ job: jobView(await jobs.get(j.id)) });
 });
 
@@ -381,8 +405,9 @@ router.post('/api/razorpay/webhook', express.raw({ type: '*/*', limit: '1mb' }),
   try { evt = JSON.parse(req.body.toString('utf8')); } catch { return res.status(400).end(); }
   const pay = evt?.payload?.payment?.entity;
   if (pay && ['payment.captured', 'order.paid'].includes(evt.event)) {
-    const j = await jobs.byOrder(pay.order_id);
-    if (j && pay.amount === j.amount) await markPaid(j, pay.id);
+    const j = (pay.order_id && await jobs.byOrder(pay.order_id)) || (pay.notes?.job_id && await jobs.get(String(pay.notes.job_id)));
+    if (j && pay.amount === (j.quote_amount || j.amount)) await settleRazorpay(j, pay);
+    else if (!j) log(`webhook: Razorpay payment ${pay.id} matches no order`);
   }
   res.status(200).end();
 });
