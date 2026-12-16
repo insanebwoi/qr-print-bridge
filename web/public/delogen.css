@@ -6,13 +6,30 @@
   --ok: #0F7A4A; --bad: #B42318;
   --spec: inset 0 1px 0 rgba(255,255,255,.95), inset 0 -1px 0 rgba(255,255,255,.35);
   --glass-shadow: 0 1px 1px rgba(16,28,36,.04), 0 10px 34px rgba(16,28,36,.10);
+  --glass: rgba(255,255,255,.6); --fill: rgba(255,255,255,.75); --head: rgba(255,255,255,.4); --row: rgba(255,255,255,.5);
+  --btn: #0A0A0A; --btn-text: #FFFFFF; --glow: rgba(69,199,232,.22); --glow2: rgba(255,255,255,.9); --code-ink: #0B5566;
+  color-scheme: light;
+}
+/* Graphite dark, like Delogen Billing; follows the computer or phone setting */
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --ink: #F7F9FA; --muted: rgba(247,249,250,.70); --subtle: rgba(247,249,250,.52); --line: rgba(255,255,255,.10); --line-strong: rgba(255,255,255,.2);
+    --bg: #0E141B; --accent: #45C7E8; --ok: #4ADE80; --bad: #FF8A80;
+    --spec: inset 0 1px 0 rgba(255,255,255,.14), inset 0 -1px 0 rgba(255,255,255,.04);
+    --glass-shadow: 0 1px 1px rgba(0,0,0,.3), 0 10px 34px rgba(0,0,0,.45);
+    --glass: rgba(36,47,59,.55); --fill: rgba(255,255,255,.07); --head: rgba(255,255,255,.04); --row: rgba(255,255,255,.05);
+    --btn: #F7F9FA; --btn-text: #0A0A0A; --glow: rgba(69,199,232,.13); --glow2: rgba(69,199,232,.05); --code-ink: #8FE0F4;
+  }
+  .notice { color: #F5B451; } .notice.ok-notice { color: #4ADE80 !important; } .notice.test { color: #FF8A80 !important; }
+  .tag { background: rgba(255,138,128,.16) !important; color: #FF8A80 !important; } .tag.free { background: rgba(74,222,128,.14) !important; color: #4ADE80 !important; }
 }
 html { background: var(--bg); }
 body {
   font-family: 'Manrope', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif !important; color: var(--ink);
   -webkit-font-smoothing: antialiased; min-height: 100vh;
-  background: radial-gradient(1100px 620px at 88% -8%, rgba(69,199,232,.22), transparent 62%),
-              radial-gradient(900px 600px at 30% 110%, rgba(255,255,255,.9), transparent 60%), var(--bg) fixed !important;
+  background: radial-gradient(1100px 620px at 88% -8%, var(--glow), transparent 62%),
+              radial-gradient(900px 600px at 30% 110%, var(--glow2), transparent 60%), var(--bg) fixed !important;
 }
 ::selection { background: rgba(69,199,232,.35); }
 h1 { font-size: 30px !important; font-weight: 800; letter-spacing: -.035em; line-height: 1.05; }
@@ -22,30 +39,31 @@ a { color: var(--accent); }
 
 /* Glass surfaces */
 .card, .tbl, main > dl {
-  background: rgba(255,255,255,.6) !important; border: 0 !important; border-radius: 18px !important;
+  background: var(--glass) !important; border: 0 !important; border-radius: 18px !important;
   backdrop-filter: blur(28px) saturate(185%); -webkit-backdrop-filter: blur(28px) saturate(185%);
   box-shadow: var(--spec), var(--glass-shadow);
 }
 .card { padding: 16px 18px !important; }
 .card .big { font-size: 30px; letter-spacing: -.045em; font-variant-numeric: tabular-nums; }
-.tbl th { font-size: 10.5px !important; font-weight: 700; letter-spacing: .1em; text-transform: uppercase; color: var(--subtle) !important; background: rgba(255,255,255,.4); }
+.tbl th { font-size: 10.5px !important; font-weight: 700; letter-spacing: .1em; text-transform: uppercase; color: var(--subtle) !important; background: var(--head); }
 .tbl td, .tbl th { border-bottom: .5px solid var(--line) !important; font-variant-numeric: tabular-nums; }
-.tbl tr:hover td { background: rgba(255,255,255,.5); }
+.tbl tr:hover td { background: var(--row); }
+.muted, .tbl td .muted { color: var(--muted) !important; } .ok { color: var(--ok) !important; } .bad { color: var(--bad) !important; }
 
 /* Controls: capsule buttons, soft fields */
-button, .btn { border-radius: 999px !important; background: var(--ink) !important; color: #fff !important; font-weight: 700 !important;
+button, .btn { border-radius: 999px !important; background: var(--btn) !important; color: var(--btn-text) !important; font-weight: 700 !important;
   box-shadow: inset 0 1px 0 rgba(255,255,255,.22), 0 4px 12px rgba(10,10,10,.18); padding: 7px 15px; }
-button.gray, .btn.gray { background: rgba(255,255,255,.75) !important; color: var(--ink) !important; box-shadow: var(--spec), 0 0 0 .5px var(--line-strong); }
-input, select, textarea { border: 0 !important; border-radius: 10px !important; background: rgba(255,255,255,.75);
+button.gray, .btn.gray { background: var(--fill) !important; color: var(--ink) !important; box-shadow: var(--spec), 0 0 0 .5px var(--line-strong); }
+input, select, textarea { border: 0 !important; border-radius: 10px !important; background: var(--fill); color: var(--ink);
   box-shadow: inset 0 .5px 1px rgba(10,10,10,.06), 0 0 0 .5px var(--line-strong); font-family: inherit; }
 input:focus, select:focus, textarea:focus { outline: none; box-shadow: 0 0 0 .5px var(--cyan-deep), 0 0 0 3.5px rgba(69,199,232,.35); }
-code, .key { background: rgba(69,199,232,.14) !important; color: #0B5566; }
+code, .key { background: rgba(69,199,232,.14) !important; color: var(--code-ink); }
 
 /* Notices */
 .notice { border-radius: 14px !important; background: rgba(245,166,35,.16) !important; box-shadow: 0 0 0 .5px rgba(245,166,35,.35); }
 .notice.ok-notice { background: rgba(18,183,106,.13) !important; box-shadow: 0 0 0 .5px rgba(18,183,106,.3); }
 .notice.test { background: rgba(229,72,77,.12) !important; box-shadow: 0 0 0 .5px rgba(229,72,77,.3); }
-.ink-bar { background: rgba(10,10,10,.08) !important; }
+.ink-bar { background: var(--line-strong) !important; }
 
 /* Policy pages */
 nav a { font-weight: 650; }

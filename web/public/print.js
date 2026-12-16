@@ -745,7 +745,26 @@
     } catch { return null; }
   }
 
-  // ── Start ──
+  // ── Light / dark switch: Auto (phone setting) → Dark → Light ──
+  const THEME_ICONS = {
+    auto: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 4a8 8 0 0 1 0 16z" fill="currentColor"/></svg>',
+    dark: '<svg viewBox="0 0 24 24"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/></svg>',
+    light: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>',
+  };
+  const THEME_NAMES = { auto: 'Auto', dark: 'Dark', light: 'Light' };
+  function drawThemeBtn() {
+    const pick = document.documentElement.dataset.themePick || 'auto';
+    $('themeBtn').innerHTML = THEME_ICONS[pick] + THEME_NAMES[pick];
+    $('themeBtn').title = `Theme: ${THEME_NAMES[pick]}`;
+  }
+  $('themeBtn').addEventListener('click', () => {
+    const order = ['auto', 'dark', 'light'];
+    const next = order[(order.indexOf(document.documentElement.dataset.themePick || 'auto') + 1) % 3];
+    try { localStorage.setItem('qp-theme', next); } catch {}
+    window.qpTheme?.(); drawThemeBtn();
+  });
+  drawThemeBtn();
+
   (async () => {
     cfg = await api('/api/config').catch(() => ({}));
     const methods = cfg.paymentMethods || [];

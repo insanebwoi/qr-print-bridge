@@ -4,12 +4,29 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#E7ECF0">
+<meta name="color-scheme" content="light dark">
 <title>Print</title>
+<script>
+// Theme before first paint: the customer's pick (light/dark), else the phone's setting.
+(function () {
+  var mq = matchMedia('(prefers-color-scheme: dark)');
+  function apply() {
+    var pick = 'auto'; try { pick = localStorage.getItem('qp-theme') || 'auto'; } catch (e) {}
+    var dark = pick === 'dark' || (pick === 'auto' && mq.matches);
+    document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+    document.documentElement.dataset.themePick = pick;
+    var m = document.querySelector('meta[name=theme-color]'); if (m) m.content = dark ? '#0E141B' : '#E7ECF0';
+  }
+  window.qpTheme = apply; apply();
+  mq.addEventListener && mq.addEventListener('change', apply);
+})();
+</script>
 <link rel="stylesheet" href="/style.css">
 </head>
 <body>
 <main class="wrap">
   <header class="top">
+    <button class="theme-t" id="themeBtn" type="button" aria-label="Change theme"></button>
     <div class="brand" id="shopName">Print</div>
     <div class="printer">
       <div>
