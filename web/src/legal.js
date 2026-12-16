@@ -82,7 +82,7 @@ function render(page, title) {
   nav{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:14px;margin-bottom:12px} a{color:#2563eb}
   dl{display:grid;grid-template-columns:max-content 1fr;gap:4px 14px} dt{color:#64748b} dd{margin:0}
   .muted{color:#64748b;font-size:13px;margin-top:32px}
-</style></head><body><main>
+</style><link rel="stylesheet" href="/delogen.css"></head><body><main>
 <nav>${PAGES.map(([k, t]) => `<a href="/${k}"${k === page ? ' aria-current="page"' : ''}>${t}</a>`).join('')}</nav>
 <h1>${esc(title)}</h1>${body(page)}
 <p class="muted">${esc(config.contact.owner)} · Last updated ${new Date().getFullYear()}</p>

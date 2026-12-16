@@ -58,7 +58,7 @@ code,.key{font-family:ui-monospace,Menlo,monospace;background:#eef2ff;padding:2p
 .small{font-size:12.5px}.papers{display:flex;flex-wrap:wrap;gap:4px 10px;color:var(--ink);font-size:13px;max-width:260px}.inks{margin-top:8px;display:grid;gap:4px;min-width:200px}.ink{display:grid;grid-template-columns:62px 1fr 38px;gap:6px;align-items:center;font-size:12.5px}
 .ink-n{overflow:hidden;text-overflow:ellipsis;color:var(--muted)}.ink-bar{height:9px;background:#e2e8f0;border-radius:5px;overflow:hidden}.ink-bar i{display:block;height:100%}
 .ink.low .ink-v,.ink.low .ink-n{color:var(--bad);font-weight:700}.counter{margin-top:6px;font-size:13px}button.mini{padding:3px 8px;font-size:12px}
-</style></head><body><div class="wrap">${body}</div></body></html>`;
+</style><link rel="stylesheet" href="/delogen.css"></head><body><div class="wrap">${body}</div></body></html>`;
 }
 
 // Ink colours by name, for printers that don't send a colour code.
