@@ -5,6 +5,15 @@ const envFile = path.join(__dirname, '..', '.env');
 if (fs.existsSync(envFile)) process.loadEnvFile(envFile);
 
 const env = process.env;
+/** First non-empty value among several setting names (people name the Razorpay keys in different ways). */
+const pick = (...names) => {
+  for (const n of names) { const v = String(env[n] ?? '').trim().replace(/^["']|["']$/g, ''); if (v) return { name: n, value: v }; }
+  return { name: '', value: '' };
+};
+const rzpId = pick('RAZORPAY_KEY_ID', 'RAZORPAY_KEY', 'RAZORPAY_API_KEY', 'RAZORPAY_ID', 'RAZORPAY_KEYID', 'RZP_KEY_ID');
+const rzpSecret = pick('RAZORPAY_KEY_SECRET', 'RAZORPAY_SECRET', 'RAZORPAY_API_SECRET', 'RAZORPAY_SECRET_KEY', 'RAZORPAY_SECRET_TOKEN', 'RZP_KEY_SECRET');
+const rzpHook = pick('RAZORPAY_WEBHOOK_SECRET', 'RAZORPAY_WEBHOOK', 'RZP_WEBHOOK_SECRET');
+const payMode = String(env.PAYMENT_MODE || '').trim().toLowerCase();
 const rupeesToPaise = (v, d) => Math.round(Number(v ?? d) * 100);
 
 const onVercel = Boolean(env.VERCEL);
@@ -26,9 +35,9 @@ const config = {
   longPollSec: Number(env.LONG_POLL_SEC || (onVercel ? 8 : 25)),
   adminPassword: env.ADMIN_PASSWORD || '',
   razorpay: {
-    keyId: env.RAZORPAY_KEY_ID || '',
-    keySecret: env.RAZORPAY_KEY_SECRET || '',
-    webhookSecret: env.RAZORPAY_WEBHOOK_SECRET || '',
+    keyId: rzpId.value,
+    keySecret: rzpSecret.value,
+    webhookSecret: rzpHook.value,
   },
   // Direct UPI (no gateway, no fee): the customer pays your UPI ID and a phone running the
   // Print Bridge app with "Payment listener" on reads the "money received" notification.
@@ -57,11 +66,19 @@ config.razorpayConfigured = Boolean(config.razorpay.keyId && config.razorpay.key
 config.razorpayLive = config.razorpay.keyId.startsWith('rzp_live_');
 config.upiConfigured = /^[\w.\-]{2,256}@[a-zA-Z]{2,64}$/.test(config.upi.vpa);
 // PAYMENT_MODE=upi | razorpay | both. Default: every method that has its settings filled in.
-const wanted = { upi: ['upi'], razorpay: ['razorpay'], both: ['upi', 'razorpay'] }[env.PAYMENT_MODE] || ['upi', 'razorpay'];
+const wanted = { upi: ['upi'], razorpay: ['razorpay'], both: ['upi', 'razorpay'] }[payMode] || ['upi', 'razorpay'];
 config.paymentMethods = wanted.filter((m) => (m === 'upi' ? config.upiConfigured : config.razorpayConfigured));
 config.paymentMode = config.paymentMethods.length === 2 ? 'both'
-  : config.paymentMethods[0] || (env.PAYMENT_MODE === 'upi' ? 'upi' : env.PAYMENT_MODE === 'razorpay' ? 'razorpay' : (config.upiConfigured ? 'upi' : 'razorpay'));
+  : config.paymentMethods[0] || (payMode === 'upi' ? 'upi' : payMode === 'razorpay' ? 'razorpay' : (config.upiConfigured ? 'upi' : 'razorpay'));
 config.paymentsConfigured = config.paymentMethods.length > 0;
+// What the server actually received, for the admin page (names and key type only, never secret values).
+config.paymentDiag = {
+  paymentMode: env.PAYMENT_MODE === undefined ? null : String(env.PAYMENT_MODE),
+  upiId: config.upiConfigured, upiRaw: Boolean(config.upi.vpa),
+  keyIdName: rzpId.name, keyKind: !rzpId.value ? '' : rzpId.value.startsWith('rzp_live_') ? 'live' : rzpId.value.startsWith('rzp_test_') ? 'test' : 'unknown',
+  secretName: rzpSecret.name, webhookName: rzpHook.name,
+  otherRazorpayNames: Object.keys(env).filter((k) => /razor|rzp/i.test(k) && ![rzpId.name, rzpSecret.name, rzpHook.name].includes(k)),
+};
 // Shown on the terms, refund and contact pages (Razorpay checks these before turning on live payments).
 config.contact = {
   email: (env.CONTACT_EMAIL || '').trim(),

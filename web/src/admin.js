@@ -146,6 +146,18 @@ router.get('/admin', async (req, res) => {
       warnings.push('Direct UPI: no payment notification received in the last 24 hours. Check that a bridge phone has "Payment listener" switched on.');
     }
   }
+  // Razorpay set up but not offered: say exactly why.
+  const d = config.paymentDiag;
+  if (!config.paymentMethods.includes('razorpay')) {
+    if (!d.keyIdName && !d.secretName && !d.otherRazorpayNames.length) {
+      warnings.push('Razorpay is off: no Razorpay setting reached this deployment. Add RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET in Vercel with "Production" ticked, then redeploy.');
+    } else if (!d.keyIdName || !d.secretName) {
+      warnings.push(`Razorpay is off: ${!d.keyIdName ? 'the Key ID (RAZORPAY_KEY_ID)' : 'the Key Secret (RAZORPAY_KEY_SECRET)'} is missing or empty.${d.otherRazorpayNames.length ? ` Other Razorpay settings found: ${d.otherRazorpayNames.join(', ')} — rename to RAZORPAY_KEY_ID / RAZORPAY_KEY_SECRET.` : ''}`);
+    } else if (config.razorpayConfigured) {
+      warnings.push(`Razorpay keys are set, but PAYMENT_MODE is "${d.paymentMode}", which hides Razorpay. Change it to "both" (or delete it) and redeploy.`);
+    }
+  }
+  if (d.keyKind === 'unknown') warnings.push('RAZORPAY_KEY_ID does not start with rzp_live_ or rzp_test_. Copy the Key ID again from Razorpay → API Keys.');
   if (config.paymentMethods.includes('razorpay')) {
     if (!config.razorpay.webhookSecret) warnings.push('Razorpay webhook secret not set. Payments still work, but a customer who closes the page mid-payment may need a manual check.');
     if (!config.razorpayLive) warnings.push('Razorpay is in TEST mode (rzp_test_ key): no real money is collected. Switch to rzp_live_ keys after Razorpay activates your account.');
@@ -244,6 +256,15 @@ router.get('/admin', async (req, res) => {
       <label title="How UPI payments are checked before printing">Payment check<select name="payCheck"><option value="both"${'both' === 'both' ? ' selected' : ''}>Auto + bridge app buttons</option><option value="manual"${'both' === 'manual' ? ' selected' : ''}>Bridge app buttons only</option><option value="auto"${'both' === 'auto' ? ' selected' : ''}>Automatic only (no buttons)</option></select></label>
       <button>Add printer</button>
     </form>
+    <h2>Payment settings</h2>
+    <table class="tbl"><tr><th>Setting</th><th>Status</th></tr>
+      <tr><td>Methods offered</td><td>${esc(config.paymentMethods.map((m) => (m === 'upi' ? 'Direct UPI' : 'Razorpay')).join(' + ') || 'none')}</td></tr>
+      <tr><td>PAYMENT_MODE</td><td>${config.paymentDiag.paymentMode === null ? '<span class="muted">not set (offers every method that is set up)</span>' : `<code>${esc(config.paymentDiag.paymentMode)}</code>`}</td></tr>
+      <tr><td>UPI ID</td><td>${config.paymentDiag.upiId ? '<span class="ok">set</span>' : config.paymentDiag.upiRaw ? '<span class="bad">not a valid UPI ID</span>' : '<span class="muted">not set</span>'}</td></tr>
+      <tr><td>Razorpay Key ID</td><td>${config.paymentDiag.keyIdName ? `<span class="ok">set</span> · ${esc(config.paymentDiag.keyKind)} key · <code>${esc(config.paymentDiag.keyIdName)}</code>` : '<span class="bad">missing</span>'}</td></tr>
+      <tr><td>Razorpay Key Secret</td><td>${config.paymentDiag.secretName ? `<span class="ok">set</span> · <code>${esc(config.paymentDiag.secretName)}</code>` : '<span class="bad">missing</span>'}</td></tr>
+      <tr><td>Razorpay webhook secret</td><td>${config.paymentDiag.webhookName ? '<span class="ok">set</span>' : '<span class="muted">not set</span>'}</td></tr>
+    </table>
     ${upiHtml}
     <h2>Recent orders</h2>
     <table class="tbl"><tr><th>Time</th><th>Order</th><th>Printer</th><th>Pages</th><th>Amount</th><th>State</th><th></th></tr>${jobRows || '<tr><td colspan="7" class="muted">No paid orders yet.</td></tr>'}</table>

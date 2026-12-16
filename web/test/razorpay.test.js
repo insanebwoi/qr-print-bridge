@@ -170,3 +170,12 @@ test('terms, refund, privacy and contact pages show the shop details', async () 
   const r = await realFetch(`${base}/refund-policy`, { redirect: 'manual' });
   assert.equal(r.status, 301);
 });
+
+test('admin shows which payment settings reached the server', async () => {
+  const r = await realFetch(`${base}/admin`, { headers: { Authorization: 'Basic ' + Buffer.from('a:secret').toString('base64') } });
+  const html = await r.text();
+  assert.match(html, /Payment settings/);
+  assert.match(html, /Direct UPI \+ Razorpay/);
+  assert.match(html, /test key/);
+  assert.doesNotMatch(html, /keysecret|hooksecret/); // never the secret values
+});
