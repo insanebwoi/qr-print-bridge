@@ -9,7 +9,7 @@ const config = require('./config');
 const router = express.Router();
 
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const PAGES = [['terms', 'Terms & Conditions'], ['refunds', 'Cancellation & Refunds'], ['privacy', 'Privacy Policy'], ['contact', 'Contact Us']];
+const PAGES = [['terms', 'Terms & Conditions'], ['refunds', 'Cancellation & Refunds'], ['shipping', 'Shipping & Delivery'], ['privacy', 'Privacy Policy'], ['contact', 'Contact Us']];
 
 function contactBlock() {
   const c = config.contact;
@@ -57,6 +57,17 @@ function body(page) {
       <h2>Cancellation</h2>
       <p>You can cancel at any time before paying by closing the page; unpaid uploads are deleted within an hour. Once a paid order has printed, it cannot be cancelled. If a print is faulty (blank, cut off, or not matching the preview), contact us within 24 hours with your order number and we will reprint it or refund it.</p>
       <h2>Contact</h2>${contactBlock()}`;
+    case 'shipping': return `
+      <p>${shop} is a self-service printing service. Nothing is shipped or couriered: your order is delivered as printed pages at the printer you scanned.</p>
+      <h2>Delivery time</h2>
+      <ul>
+        <li>Printing starts automatically as soon as your payment is confirmed, usually within a minute.</li>
+        <li>Collect your prints from the printer's output tray straight away. The order screen on your phone shows when it has printed.</li>
+        <li>There are no delivery or shipping charges.</li>
+      </ul>
+      <h2>If your order doesn't print</h2>
+      <p>If the printer is offline or the order cannot be printed within 20 minutes of payment, it is cancelled and refunded in full, as described in the <a href="/refunds">refund policy</a>.</p>
+      <h2>Contact</h2>${contactBlock()}`;
     case 'privacy': return `
       <p>This policy explains what ${shop} (run by ${owner}) does with your information.</p>
       <h2>Your files</h2>
@@ -93,7 +104,7 @@ for (const [page, title] of PAGES) {
   router.get(`/${page}`, (req, res) => res.type('html').set('Cache-Control', 'public, max-age=300').send(render(page, title)));
 }
 // Common alternative addresses
-for (const [alias, page] of [['refund', 'refunds'], ['refund-policy', 'refunds'], ['privacy-policy', 'privacy'], ['terms-and-conditions', 'terms'], ['contact-us', 'contact']]) {
+for (const [alias, page] of [['refund', 'refunds'], ['refund-policy', 'refunds'], ['privacy-policy', 'privacy'], ['terms-and-conditions', 'terms'], ['contact-us', 'contact'], ['delivery', 'shipping'], ['shipping-policy', 'shipping']]) {
   router.get(`/${alias}`, (req, res) => res.redirect(301, `/${page}`));
 }
 

@@ -179,3 +179,14 @@ test('admin shows which payment settings reached the server', async () => {
   assert.match(html, /test key/);
   assert.doesNotMatch(html, /keysecret|hooksecret/); // never the secret values
 });
+
+test('home page shows the service, prices, payments, contact and every policy link', async () => {
+  const html = await (await realFetch(`${base}/`)).text();
+  assert.match(html, /Print from your phone/);
+  assert.match(html, /₹2/); // the printer's B&W rate
+  assert.match(html, /Razorpay/);
+  assert.match(html, /help@example\.com/);
+  for (const p of ['/terms', '/refunds', '/shipping', '/privacy', '/contact']) assert.ok(html.includes(`href="${p}"`), p);
+  assert.equal((await realFetch(`${base}/shipping`)).status, 200);
+  assert.match(await (await realFetch(`${base}/setup`)).text(), /setup/);
+});

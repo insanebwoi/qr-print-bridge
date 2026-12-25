@@ -47,11 +47,15 @@ function setupProblems() {
 const printHtml = fs.readFileSync(path.join(__dirname, '..', 'public', 'print.html'), 'utf8');
 app.get('/p/:printerId', (req, res) => res.type('html').send(printHtml));
 
-app.get('/', (req, res) => {
+// Setup checklist (what is still missing), as plain text.
+app.get('/setup', (req, res) => {
   const problems = setupProblems();
-  if (!problems.length) return res.type('text').send(`${config.shopName}: scan the QR code on a printer to print.`);
-  res.status(200).type('text').send(`${config.shopName} — setup not finished:\n\n- ${problems.join('\n- ')}\n\nAfter adding settings, redeploy.`);
+  if (!problems.length) return res.type('text').send(`${config.shopName}: setup complete.`);
+  res.type('text').send(`${config.shopName} — setup not finished:\n\n- ${problems.join('\n- ')}\n\nAfter adding settings, redeploy.`);
 });
+
+// Home page: the landing page payment gateways review.
+app.use(require('./home'));
 
 // Terms, privacy, refund and contact pages: static text, no database needed.
 app.use(require('./legal'));
