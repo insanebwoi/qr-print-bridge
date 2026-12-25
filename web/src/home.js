@@ -67,7 +67,7 @@ async function render() {
   return `<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>${shop} — Print from your phone. Scan, pay, collect.</title>
-<meta name="description" content="Self-service printing by ${esc(c.owner)}. Scan the QR code on the printer, upload a PDF or photo, pay online by ${esc(payText)} and collect your prints in seconds. B&amp;W from ${rs(p.bw)} per page.">
+<meta name="description" content="Self-service printing by ${esc(c.owner)}. Scan the QR code on the printer, upload a PDF or photo, pay online by ${esc(payText)} and collect your prints in seconds. Prices shown before you pay.">
 <meta name="theme-color" content="#E7ECF0"><meta name="color-scheme" content="light dark">
 <link rel="icon" href="/icon-192.png"><link rel="canonical" href="${esc(config.publicUrl)}/">
 <meta property="og:title" content="${shop} — Print from your phone"><meta property="og:description" content="Scan the QR, upload, pay online, collect your prints."><meta property="og:image" content="${esc(config.publicUrl)}/icon-512.png">
@@ -92,7 +92,7 @@ async function render() {
       <ul class="trust"><li>${icon('shield')} Secure online payment</li><li>${icon('refund')} Full refund if it doesn't print</li><li>${icon('trash')} Files deleted after printing</li></ul>
     </div>
     <div class="receipt" aria-label="Example order">
-      <div class="r-head"><span>Order summary</span><b>${shop}</b></div>
+      <div class="r-head"><span>Example order</span><b>${shop}</b></div>
       <div class="r-row"><span>notes.pdf · 12 pages</span><span>B&amp;W</span></div>
       <div class="r-row"><span>12 × ${rs(p.bw)}</span><span>${rs(12 * p.bw)}</span></div>
       <div class="r-row muted"><span>Delivery</span><span>At the printer · free</span></div>
@@ -115,12 +115,12 @@ async function render() {
 
   <section id="pricing" class="block">
     <div class="eyebrow">Pricing</div>
-    <h2>Simple per-page prices<i>.</i></h2>
-    <p class="sub">All prices in Indian Rupees, including all charges. The exact total is shown before you pay — no hidden fees.</p>
+    <h2>Clear prices, shown before you pay<i>.</i></h2>
+    <p class="sub">Prices start from the rates below and can differ by printer and location. The exact total for your order — in Indian Rupees, including all charges — is always shown on your phone before you pay. No hidden fees.</p>
     <div class="price-card">
-      ${rows.map(([n, d, v]) => `<div class="price"><div><b>${n}</b><span>${d}</span></div><em>${rs(v)}</em></div>`).join('')}
+      ${rows.map(([n, d, v]) => `<div class="price"><div><b>${n}</b><span>${d}</span></div><em><small>from</small>${rs(v)}</em></div>`).join('')}
     </div>
-    <p class="note">Larger paper sizes, where a printer offers them, are priced as a multiple of the A4 rate. Prices may vary slightly between locations; the price on your phone is final.</p>
+    <p class="note">Rates are set per printer and may change. Larger paper sizes, where a printer offers them, cost more than A4. The price shown on your phone at checkout is the price you pay.</p>
   </section>
 
   <section id="payments" class="block two">

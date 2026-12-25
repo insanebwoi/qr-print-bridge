@@ -120,3 +120,4 @@ h2 { font-size: clamp(28px, 4vw, 40px); line-height: 1.05; font-weight: 800; let
 }
 @media (max-width: 520px) { .steps { grid-template-columns: 1fr; } .lead { font-size: 16.5px; } }
 @media (prefers-reduced-motion: reduce) { .receipt { animation: none; } html { scroll-behavior: auto; } }
+.price em small { font-size: 12px; font-weight: 700; letter-spacing: .04em; color: var(--subtle); margin-right: 6px; vertical-align: 4px; }
